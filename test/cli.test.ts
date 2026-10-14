@@ -6,7 +6,7 @@ import { main, parseArgs } from "../src/cli.js";
 
 describe("cli", () => {
   it("parses args", () => {
-    expect(parseArgs(["run", "--scenario", "INJ-01", "--runs", "20", "--adapter", "scripted"])).toEqual({ scenario: "INJ-01", runs: "20", adapter: "scripted" });
+    expect(parseArgs(["run", "--scenario", "INJ-01", "--runs", "20", "--adapter", "scripted", "--dry-run"])).toEqual({ cmd: "run", a: { scenario: "INJ-01", runs: "20", adapter: "scripted", "dry-run": "true" } });
     expect(() => parseArgs(["nope"])).toThrow(/usage/);
   });
   it("run exits 0 and writes reports", async () => {

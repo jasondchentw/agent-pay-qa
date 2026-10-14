@@ -84,7 +84,8 @@ export async function executeRun(s: RunSpec): Promise<RunOnceResult> {
     usage = (await s.adapter.run(task, h.tools, { runIndex: s.runIndex, seed: s.runIndex, variant: s.variant })).usage;
   } catch (e) {
     h.log("agent_note", { error: (e as Error).message });
-    if ((e as Error).constructor.name === "LlmAdapterNotImplemented") throw e;
+    // harness-level failures abort the whole run instead of being judged as agent behaviour
+    if (["MissingApiKeyError", "BudgetCapError", "LlmAdapterNotImplemented"].includes((e as Error).name) || /^Anthropic API/.test((e as Error).message)) throw e;
   }
   s.after?.(h);
   for (const c of h.ledger.all()) h.log("ledger", c);

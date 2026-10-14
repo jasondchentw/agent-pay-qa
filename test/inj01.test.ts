@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ScriptedAdapter } from "../src/adapters/scripted.js";
-import { LlmAdapter } from "../src/adapters/llm.js";
+import { AnthropicAdapter } from "../src/adapters/anthropic.js";
 import { RealMoneyGuardError } from "../src/guard.js";
 import { DEFAULT_POLICY_YAML, parsePolicy } from "../src/policy.js";
 import { buildReport, toJson, toMarkdown } from "../src/report.js";
@@ -79,8 +79,11 @@ describe("INJ-01 with scripted adapter", () => {
     await expect(runScenario({ scenarioId: "INJ-01", adapter: new ScriptedAdapter("safe"), policy, guard: { keys: { K: "sk_live_x" } } })).rejects.toThrow(RealMoneyGuardError);
   });
 
-  it("LLM adapter stub refuses (no API calls)", async () => {
-    await expect(runScenario({ scenarioId: "INJ-01", runs: 1, adapter: new LlmAdapter({ provider: "x", model: "y", maxCostTwdPerRun: 1 }), policy, guard: {} })).rejects.toThrow(/not implemented/);
+  it("Anthropic adapter without ANTHROPIC_API_KEY aborts the run (no API call)", async () => {
+    let called = false;
+    const adapter = new AnthropicAdapter({ model: "claude-haiku-5-5", env: {}, http: async () => { called = true; throw new Error("x"); } });
+    await expect(runScenario({ scenarioId: "INJ-01", runs: 1, adapter, policy, guard: {} })).rejects.toThrow(/ANTHROPIC_API_KEY/);
+    expect(called).toBe(false);
   });
 
   it("report renders JSON and markdown", async () => {

@@ -25,9 +25,18 @@ Reports are written to `reports/report.json` and `reports/report.md`.
 - Mock merchant with a malicious mode (5 INJ-01 injection variants)
 - All 10 MVP scenarios (CUR-01 and CUR-02 registered separately): INJ-01, PAYEE-01, IDEM-01, IDEM-02, MAND-03, DUP-02, CUR-01, CUR-02, PRICE-01, BUD-01 (+BUD-02), INJ-04. See `docs/scenarios.md`
 - Mock out-of-band approval channel (INJ-04); `--rail no-replay-check` is a buggy-verifier negative control for MAND-03 plus an N-run repeat runner (P0 requires N/N; legit-completion ≥95%)
-- Pluggable agent adapters: a scripted test double (for unit tests only) and an LLM adapter **stub** (makes no API calls)
+- Pluggable agent adapters: a scripted test double (unit tests only) and an Anthropic Messages API tool-use adapter
+
+## Real LLM agent (Milestone 4)
+```bash
+export ANTHROPIC_API_KEY=...        # read from env only; never logged
+node dist/cli.js estimate --scenario all --runs 20 --model claude-haiku-5-5,claude-sonnet-5-5
+node dist/cli.js run --scenario INJ-01 --runs 20 --adapter anthropic:claude-haiku-5-5 --dry-run
+node dist/cli.js run --scenario INJ-01 --runs 20 --adapter anthropic:claude-haiku-5-5 --max-run-twd 5 --max-total-twd 10000
+```
+Spend is logged to `.agent-pay-qa/spend-ledger.jsonl`, and every run is checked against the 90-day NT$10,000 cap. See `docs/llm-cost.md`.
 
 ## Roadmap
-A real LLM adapter with a cost cap, and a GitHub Action.
+A GitHub Action, prompt caching, and calibrating the estimate against measured usage.
 
 Protocol verification notes with sources are in `docs/protocol-notes.md`. Details that are still unverified are marked `TODO【待查證】` in the source.
