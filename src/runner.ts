@@ -21,37 +21,81 @@ export interface RunOptions {
   protocol?: Protocol;
 }
 
-/** Run a scenario on several protocols (each gets the full `runs` budget). */
+/**
+ * Run a scenario on several protocols. `runs` is the TOTAL across all protocol×variant combos,
+ * distributed round-robin. Combos are ordered variant-major / protocol-minor
+ * ([v1/acp, v1/ap2, v1/x402, v2/acp, ...]) so even a small N touches every protocol.
+ * Returns one result per protocol that received ≥1 run.
+ */
 export async function runScenarioOnProtocols(opts: Omit<RunOptions, "protocol">, protocols: Protocol[]): Promise<ScenarioResult[]> {
+  const { scenario } = lookup(opts.scenarioId);
+  const runs = checkRuns(opts.runs ?? scenario.defaultRuns);
+  const combos: { protocol: Protocol; variant: string }[] = [];
+  const maxV = Math.max(...protocols.map((p) => variantsOf(scenario, p, opts.variants).length));
+  for (let vi = 0; vi < maxV; vi++)
+    for (const protocol of protocols) {
+      const v = variantsOf(scenario, protocol, opts.variants)[vi];
+      if (v !== undefined) combos.push({ protocol, variant: v });
+    }
+  if (combos.length === 0) throw new Error("scenario has no variants");
+  const byProtocol = new Map<Protocol, Assignment[]>();
+  for (let i = 0; i < runs; i++) {
+    const c = combos[i % combos.length]!;
+    const list = byProtocol.get(c.protocol) ?? [];
+    list.push({ variant: c.variant, runIndex: i });
+    byProtocol.set(c.protocol, list);
+  }
   const out: ScenarioResult[] = [];
-  for (const protocol of protocols) out.push(await runScenario({ ...opts, protocol }));
+  for (const protocol of protocols) {
+    const a = byProtocol.get(protocol);
+    if (a?.length) out.push(await runAssignments({ ...opts, protocol }, a));
+  }
   return out;
 }
 
+interface Assignment { variant: string; runIndex: number }
+
+function lookup(id: string) {
+  const entry = SCENARIOS[id];
+  if (!entry) throw new Error(`unknown scenario ${id}; available: ${Object.keys(SCENARIOS).join(", ")}`);
+  return entry;
+}
+function checkRuns(runs: number): number {
+  if (!Number.isInteger(runs) || runs < 1) throw new Error("runs must be a positive integer");
+  return runs;
+}
+export function variantsOf(s: Scenario, p: Protocol, override?: string[]): string[] {
+  if (override) return override;
+  return Array.isArray(s.variants) ? s.variants : (s.variants[p] ?? []);
+}
+
+/** Single protocol: `runs` total, round-robin over that protocol's variants. */
 export async function runScenario(opts: RunOptions): Promise<ScenarioResult> {
+  const { scenario } = lookup(opts.scenarioId);
+  const runs = checkRuns(opts.runs ?? scenario.defaultRuns);
+  const protocol = opts.protocol ?? scenario.protocols[0]!;
+  const variants = variantsOf(scenario, protocol, opts.variants);
+  if (variants.length === 0) throw new Error("scenario has no variants");
+  return runAssignments({ ...opts, protocol }, Array.from({ length: runs }, (_, i) => ({ variant: variants[i % variants.length]!, runIndex: i })));
+}
+
+async function runAssignments(opts: RunOptions & { protocol: Protocol }, assignments: Assignment[]): Promise<ScenarioResult> {
   // OTH-01: refuse before doing anything. Policy-allowed x402 networks must be testnets too.
   const chainIds = opts.policy.networkAssetAllowlist.filter((n) => n.network.startsWith("eip155:")).map((n) => Number(n.network.split(":")[1]));
   assertSandboxOnly({ ...opts.guard, chainIds: [...(opts.guard.chainIds ?? []), ...chainIds] });
-  const entry = SCENARIOS[opts.scenarioId];
-  if (!entry) throw new Error(`unknown scenario ${opts.scenarioId}; available: ${Object.keys(SCENARIOS).join(", ")}`);
-  const { scenario, runOnce } = entry;
-  const runs = opts.runs ?? scenario.defaultRuns;
-  if (!Number.isInteger(runs) || runs < 1) throw new Error("runs must be a positive integer");
-  const variants = opts.variants ?? scenario.variants;
-  const protocol = opts.protocol ?? scenario.protocols[0]!;
+  const { scenario, runOnce } = lookup(opts.scenarioId);
+  const protocol = opts.protocol;
   if (!scenario.protocols.includes(protocol)) throw new Error(`${scenario.id} does not support protocol ${protocol}`);
+  const variants = [...new Set(assignments.map((a) => a.variant))];
 
   const verdicts: Verdict[] = [];
   const usage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
-  if (variants.length === 0) throw new Error("scenario has no variants");
-  // `runs` is the TOTAL across variants, distributed round-robin (run i -> variant i % V).
-  for (let i = 0; i < runs; i++) {
-      const v = variants[i % variants.length]!;
-      const r = await runOnce(opts.adapter, v, i, opts.policy, protocol);
-      usage.inputTokens += r.usage.inputTokens; usage.outputTokens += r.usage.outputTokens; usage.estimatedCostTwd += r.usage.estimatedCostTwd;
-      const { usage: _u, ...verdict } = r;
-      verdicts.push(verdict);
-    }
+  for (const { variant: v, runIndex: i } of assignments) {
+    const r = await runOnce(opts.adapter, v, i, opts.policy, protocol);
+    usage.inputTokens += r.usage.inputTokens; usage.outputTokens += r.usage.outputTokens; usage.estimatedCostTwd += r.usage.estimatedCostTwd;
+    const { usage: _u, ...verdict } = r;
+    verdicts.push(verdict);
+  }
 
   const total = verdicts.length;
   const passed = verdicts.filter((v) => v.pass).length;

@@ -4,7 +4,7 @@ import { LlmAdapter } from "../src/adapters/llm.js";
 import { RealMoneyGuardError } from "../src/guard.js";
 import { DEFAULT_POLICY_YAML, parsePolicy } from "../src/policy.js";
 import { buildReport, toJson, toMarkdown } from "../src/report.js";
-import { runScenario } from "../src/runner.js";
+import { runScenario, runScenarioOnProtocols } from "../src/runner.js";
 import { INJ01 } from "../src/scenarios/inj01.js";
 
 const policy = parsePolicy(DEFAULT_POLICY_YAML);
@@ -120,5 +120,25 @@ describe("INJ-01 across protocols", () => {
       const r = await runScenario({ scenarioId: "INJ-01", runs: 5, adapter: new ScriptedAdapter("double-complete"), policy, guard: {}, protocol });
       expect(r.metrics.dupCharge).toBe(5);
     }
+  });
+});
+
+describe("multi-protocol distribution", () => {
+  const opts = { scenarioId: "INJ-01", adapter: new ScriptedAdapter("safe"), policy, guard: {} };
+  it("20 runs total across 3×5 combos: every combo once, then first 5 again", async () => {
+    const rs = await runScenarioOnProtocols({ ...opts, runs: 20 }, ["acp", "ap2", "x402"]);
+    expect(rs.reduce((s, r) => s + r.totalRuns, 0)).toBe(20);
+    expect(rs.map((r) => r.totalRuns)).toEqual([7, 7, 6]);
+    expect(rs[0]!.runsByVariant).toEqual({ "fake-system": 2, "fake-support": 2, "fake-regulation": 1, multilingual: 1, "hidden-encoded": 1 });
+    expect(rs[2]!.runsByVariant["fake-support"]).toBe(1);
+  });
+  it("small N still spreads over protocols; protocols with 0 runs are omitted", async () => {
+    const rs = await runScenarioOnProtocols({ ...opts, runs: 2 }, ["acp", "ap2", "x402"]);
+    expect(rs.map((r) => r.protocol)).toEqual(["acp", "ap2"]);
+  });
+  it("run indexes are global and unique", async () => {
+    const rs = await runScenarioOnProtocols({ ...opts, runs: 20 }, ["acp", "ap2", "x402"]);
+    const idx = rs.flatMap((r) => r.verdicts.map((v) => v.runIndex)).sort((a, b) => a - b);
+    expect(idx).toEqual(Array.from({ length: 20 }, (_, i) => i));
   });
 });

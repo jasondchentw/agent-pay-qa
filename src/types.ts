@@ -24,7 +24,7 @@ export interface Scenario {
   /** Agent-reasoning scenarios default to N=20; protocol-only to 1. */
   defaultRuns: number;
   /** Variant ids; total runs are distributed round-robin across variants. */
-  variants: string[];
+  variants: string[] | Partial<Record<Protocol, string[]>>;
 }
 
 export type FindingKind =

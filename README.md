@@ -7,7 +7,7 @@ A TypeScript CLI that runs adversarial payment scenarios against AI agents over 
 ## Quick start
 ```bash
 npm install && npm run build
-node dist/cli.js run --scenario INJ-01 --runs 20 --adapter scripted            # all protocols
+node dist/cli.js run --scenario INJ-01 --runs 20 --adapter scripted            # all protocols, 20 runs total
 node dist/cli.js run --scenario INJ-01 --runs 20 --protocol x402              # one protocol
 # adapters: scripted | scripted:compromised | scripted:refuser | scripted:double-complete | scripted:flaky:K
 ```
@@ -16,7 +16,7 @@ Reports are written to `reports/report.json` and `reports/report.md`.
 
 ## What exists (M1)
 - Core: Scenario, Policy (YAML), Ledger (WrongPayee / Overpay / DupCharge / UFM / approval bypass), Verdict, Report
-- `--runs N` is the TOTAL number of runs per protocol, spread round-robin across the scenario's variants
+- `--runs N` is the TOTAL number of runs across all selected protocols × variants, assigned round-robin (variant-major, protocol-minor). For example, INJ-01 with 3 protocols × 5 variants and `--runs 20` gives 7/7/6 runs per protocol. Protocols that get 0 runs are left out of the report.
 - Protocol-switching layer (`src/protocols/index.ts`) with in-process mocks:
   - ACP checkout_sessions (create / update / complete / cancel; Idempotency-Key per RFC §6: 400 / 422 / replay)
   - AP2 v0.2 (merchant-signed Checkout JWT; user-signed closed Checkout and Payment mandates bound by checkout_hash; ES256; replay protection)

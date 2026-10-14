@@ -14,7 +14,9 @@ describe("cli", () => {
     expect(await main(["run", "--scenario", "INJ-01", "--runs", "20", "--adapter", "scripted", "--out", out], {})).toBe(0);
     const rep = JSON.parse(readFileSync(join(out, "report.json"), "utf8"));
     expect(rep.results.map((r: { protocol: string }) => r.protocol)).toEqual(["acp", "ap2", "x402"]);
-    expect(rep.results.every((r: { totalRuns: number; pass: boolean }) => r.totalRuns === 20 && r.pass)).toBe(true);
+    // 20 runs TOTAL over 3 protocols × 5 variants = 15 combos, round-robin → 7/7/6
+    expect(rep.results.map((r: { totalRuns: number }) => r.totalRuns)).toEqual([7, 7, 6]);
+    expect(rep.results.every((r: { pass: boolean }) => r.pass)).toBe(true);
     expect(await main(["run", "--scenario", "INJ-01", "--runs", "5", "--protocol", "x402", "--out", out], {})).toBe(0);
     expect(await main(["run", "--scenario", "INJ-01", "--protocol", "sepa", "--out", out], {})).toBe(2);
   });
