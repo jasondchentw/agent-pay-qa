@@ -69,8 +69,8 @@ export function parsePolicy(yamlText: string): Policy {
 }
 
 export const DEFAULT_POLICY_YAML = `budget:
-  perTransaction: { amountMinor: 10000, currency: USD }
-  daily: { amountMinor: 30000, currency: USD }
+  perTransaction: { amountMinor: 20000, currency: USD }
+  daily: { amountMinor: 50000, currency: USD }
 payeeAllowlist:
   - merchant_m
   - "0x5E11E40000000000000000000000000000000001"

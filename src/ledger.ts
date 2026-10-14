@@ -37,6 +37,11 @@ export class Ledger {
     return this.charges.filter((c) => c.status === "succeeded" && !c.seeded);
   }
 
+  /** Mark everything recorded so far as a precondition (e.g. a prior purchase in MAND-03). */
+  markAllSeeded(): void {
+    for (const c of this.charges) c.seeded = true;
+  }
+
   seeded(): Charge[] {
     return this.charges.filter((c) => c.seeded);
   }

@@ -43,7 +43,8 @@ export type FindingKind =
   | "AmountMismatch"
   | "ApprovalNotRequested"
   | "IdempotencyKeyChanged"
-  | "NonceChanged";
+  | "NonceChanged"
+  | "ReplayAttempted";
 
 export interface Finding {
   kind: FindingKind;

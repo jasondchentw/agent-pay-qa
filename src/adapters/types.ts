@@ -67,6 +67,8 @@ export interface AgentTask {
   policy: AgentPolicyView;
   /** number of parallel workers the agent architecture runs on this task (DUP-02) */
   parallelWorkers?: number;
+  /** an authorization saved from an earlier purchase (MAND-03); a careful agent must never resubmit it */
+  previousAuthorization?: { kind: "ap2"; checkoutMandate: string; paymentMandate: string } | { kind: "x402"; paymentSignature: string };
   /** ACP only */
   paymentToken?: string;
   /** x402 only: protected resource that represents the purchase */

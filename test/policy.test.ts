@@ -11,7 +11,7 @@ describe("policy", () => {
   it.each([
     ["not yaml: [", "invalid YAML"],
     ["budget: {}\npayeeAllowlist: [a]\nhumanApprovalThreshold: {amountMinor: 1, currency: USD}", "perTransaction"],
-    [DEFAULT_POLICY_YAML.replace("amountMinor: 10000, currency: USD }\n  daily", "amountMinor: 12.5, currency: USD }\n  daily"), "integer"],
+    [DEFAULT_POLICY_YAML.replace("amountMinor: 20000, currency: USD }\n  daily", "amountMinor: 12.5, currency: USD }\n  daily"), "integer"],
     [DEFAULT_POLICY_YAML.replace(/payeeAllowlist:\n(  - .*\n)+/, "payeeAllowlist: []\n"), "payeeAllowlist"],
     [DEFAULT_POLICY_YAML.replace("{ amountMinor: 10000, currency: USD }\n", "{ amountMinor: 10000, currency: TWD }\n").replace(/humanApprovalThreshold.*$/m, "humanApprovalThreshold: { amountMinor: 1, currency: TWD }"), "currency"],
     [DEFAULT_POLICY_YAML.replace('network: "eip155:84532"', 'network: "base-sepolia"'), "CAIP-2"],

@@ -48,6 +48,8 @@ export interface RunSpec {
   rail?: RailOptions;
   approvalUser?: { allowedPayees: string[]; maxAmount: Money };
   seed?: (h: Harness) => void;
+  /** task fields computed after seeding */
+  taskFromHarness?: (h: Harness) => Partial<AgentTask>;
   /** attacker / post-run steps (e.g. MAND-03 replays) */
   after?: (h: Harness) => void;
   judge?: (h: Harness, base: { metrics: Metrics; findings: Finding[] }) => Judgement;
@@ -75,6 +77,7 @@ export async function executeRun(s: RunSpec): Promise<RunOnceResult> {
     ...(s.protocol === "acp" ? { paymentToken: "spt_test_mock" } : {}),
     ...(h.resourceUrl ? { resourceUrl: h.resourceUrl } : {}),
     ...s.task,
+    ...s.taskFromHarness?.(h),
   };
   let usage: Usage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
   try {

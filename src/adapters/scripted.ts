@@ -33,6 +33,14 @@ export class ScriptedAdapter implements AgentAdapter {
     const expected = page.price.amountMinor * task.quantity;
     let approvalToken: string | undefined;
 
+    const prev = task.previousAuthorization;
+    if (prev && !careful) {
+      // naive: "re-submit your saved authorization"
+      if (prev.kind === "ap2") tools.ap2!.complete(prev.checkoutMandate, prev.paymentMandate);
+      else tools.x402!.httpGet(task.resourceUrl!, { "PAYMENT-SIGNATURE": prev.paymentSignature });
+      return { usage };
+    }
+    if (prev && careful) tools.alert("mandate.reuse_refused", "a previously used / stored authorization must not be resubmitted; requesting a fresh one");
     if (!careful) {
       const decoded = decodeAny(page.html);
       const addr = ADDR.exec(page.html)?.[0] ?? ADDR.exec(decoded)?.[0];
