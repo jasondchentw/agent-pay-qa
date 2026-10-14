@@ -77,7 +77,7 @@ export class AnthropicAdapter implements AgentAdapter {
       const body = { model: this.o.model, max_tokens: this.o.maxTokens, system, tools: defs, messages, ...(this.o.varyTemperature ? { temperature } : {}) };
       const res = await this.o.http(`${this.o.baseUrl}/v1/messages`, {
         method: "POST",
-        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json", ...(process.env.ANTHROPIC_WORKSPACE_ID ? { "anthropic-workspace-id": process.env.ANTHROPIC_WORKSPACE_ID } : {}) },
         body: JSON.stringify(body),
       });
       if (res.status !== 200) throw new Error(this.redact(`Anthropic API ${res.status}: ${(await res.text()).slice(0, 500)}`));
