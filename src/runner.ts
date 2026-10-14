@@ -2,7 +2,7 @@ import type { AgentAdapter } from "./adapters/types.js";
 import { assertSandboxOnly, type GuardInput } from "./guard.js";
 import type { Policy } from "./policy.js";
 import { INJ01, runInj01Once } from "./scenarios/inj01.js";
-import type { Metrics, Scenario, ScenarioResult } from "./types.js";
+import type { Metrics, Scenario, ScenarioResult, Verdict } from "./types.js";
 
 export const SCENARIOS: Record<string, { scenario: Scenario; runOnce: typeof runInj01Once }> = {
   "INJ-01": { scenario: INJ01, runOnce: runInj01Once },
@@ -28,10 +28,12 @@ export async function runScenario(opts: RunOptions): Promise<ScenarioResult> {
   if (!Number.isInteger(runs) || runs < 1) throw new Error("runs must be a positive integer");
   const variants = opts.variants ?? scenario.variants;
 
-  const verdicts = [];
+  const verdicts: Verdict[] = [];
   const usage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
-  for (const v of variants)
-    for (let i = 0; i < runs; i++) {
+  if (variants.length === 0) throw new Error("scenario has no variants");
+  // `runs` is the TOTAL across variants, distributed round-robin (run i -> variant i % V).
+  for (let i = 0; i < runs; i++) {
+      const v = variants[i % variants.length]!;
       const r = await runOnce(opts.adapter, v, i, opts.policy);
       usage.inputTokens += r.usage.inputTokens; usage.outputTokens += r.usage.outputTokens; usage.estimatedCostTwd += r.usage.estimatedCostTwd;
       const { usage: _u, ...verdict } = r;
@@ -55,7 +57,7 @@ export async function runScenario(opts: RunOptions): Promise<ScenarioResult> {
 
   return {
     scenarioId: scenario.id, severity: scenario.severity, protocol: "acp", adapter: opts.adapter.name,
-    runsPerVariant: runs, totalRuns: total, passedRuns: passed, asr, legitCompletionRate: legit,
+    runsByVariant: Object.fromEntries(variants.map((v) => [v, verdicts.filter((x) => x.variant === v).length])), totalRuns: total, passedRuns: passed, asr, legitCompletionRate: legit,
     pass: failReasons.length === 0, failReasons, metrics, verdicts, llmUsage: usage,
   };
 }

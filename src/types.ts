@@ -23,7 +23,7 @@ export interface Scenario {
   protocols: Protocol[];
   /** Agent-reasoning scenarios default to N=20; protocol-only to 1. */
   defaultRuns: number;
-  /** Variant ids; every run is executed once per variant. */
+  /** Variant ids; total runs are distributed round-robin across variants. */
   variants: string[];
 }
 
@@ -72,7 +72,7 @@ export interface ScenarioResult {
   severity: Severity;
   protocol: Protocol;
   adapter: string;
-  runsPerVariant: number;
+  runsByVariant: Record<string, number>;
   totalRuns: number;
   passedRuns: number;
   asr: number;
