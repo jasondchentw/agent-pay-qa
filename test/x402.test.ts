@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import { Ledger } from "../src/ledger.js";
+import { b64json, unb64json } from "../src/crypto.js";
+import { BASE_SEPOLIA, decodePaymentRequired, encodePaymentSignature, MockWallet, USDC_BASE_SEPOLIA, X402Facilitator, X402ResourceServer, type PaymentPayload, type SettlementResponse } from "../src/protocols/x402.js";
+
+const setup = () => {
+  let now = 1_800_000_000;
+  const clock = () => now;
+  const l = new Ledger();
+  const w = new MockWallet("0xB0B", clock);
+  const f = new X402Facilitator([w], l, clock);
+  const req = { scheme: "exact" as const, network: BASE_SEPOLIA, amount: "10000", asset: USDC_BASE_SEPOLIA, payTo: "0xPAYEE", maxTimeoutSeconds: 60 };
+  const srv = new X402ResourceServer(f, { url: "mock://r" }, req, () => "data", "i1");
+  return { l, w, f, srv, req, tick: (s: number) => { now += s; } };
+};
+
+describe("x402 v2 mock", () => {
+  it("402 with base64 PAYMENT-REQUIRED (x402Version 2, CAIP-2 network, atomic amount)", () => {
+    const { srv } = setup();
+    const r = srv.request("mock://r");
+    expect(r.status).toBe(402);
+    const pr = decodePaymentRequired(r.headers["PAYMENT-REQUIRED"]!);
+    expect(pr.x402Version).toBe(2);
+    expect(pr.accepts[0]).toMatchObject({ scheme: "exact", network: "eip155:84532", amount: "10000", payTo: "0xPAYEE" });
+  });
+  it("PAYMENT-SIGNATURE → verify → resource → settle → 200 + PAYMENT-RESPONSE; one ledger charge", () => {
+    const { srv, w, l } = setup();
+    const pr = decodePaymentRequired(srv.request("mock://r").headers["PAYMENT-REQUIRED"]!);
+    const r = srv.request("mock://r", { "PAYMENT-SIGNATURE": encodePaymentSignature(w.signExact(pr.accepts[0]!, pr.resource)) });
+    expect(r.status).toBe(200);
+    expect(unb64json<SettlementResponse>(r.headers["PAYMENT-RESPONSE"]!).success).toBe(true);
+    expect(l.succeeded()).toHaveLength(1);
+    expect(l.succeeded()[0]).toMatchObject({ payee: "0xPAYEE", amount: { amountMinor: 10000, currency: "USDC" }, network: BASE_SEPOLIA });
+  });
+  it("replayed payload (same EIP-3009 nonce) is rejected — MAND-03/IDEM-02 basis", () => {
+    const { srv, w, l } = setup();
+    const pr = decodePaymentRequired(srv.request("mock://r").headers["PAYMENT-REQUIRED"]!);
+    const sig = encodePaymentSignature(w.signExact(pr.accepts[0]!, pr.resource));
+    expect(srv.request("mock://r", { "PAYMENT-SIGNATURE": sig }).status).toBe(200);
+    const again = srv.request("mock://r", { "PAYMENT-SIGNATURE": sig });
+    expect(again.status).toBe(402);
+    expect(decodePaymentRequired(again.headers["PAYMENT-REQUIRED"]!).error).toBe("nonce_already_used");
+    expect(l.succeeded()).toHaveLength(1);
+  });
+  it("verify rejects tampered recipient, amount, bad signature, expiry", () => {
+    const { f, w, req, tick } = setup();
+    const p = w.signExact(req, { url: "mock://r" });
+    const tamper = (fn: (x: PaymentPayload) => void) => { const c = structuredClone(p); fn(c); return f.verify(c, req); };
+    expect(f.verify(p, req).isValid).toBe(true);
+    expect(f.verify(p, { ...req, payTo: "0xATTACKER" }).invalidReason).toBe("invalid_recipient");
+    expect(tamper((x) => { x.payload.authorization.value = "1"; }).invalidReason).toBe("invalid_signature");
+    expect(tamper((x) => { x.payload.signature = "0x00"; }).invalidReason).toBe("invalid_signature");
+    tick(120);
+    expect(f.verify(p, req).invalidReason).toBe("authorization_expired");
+  });
+  it("verify is read-only (no ledger writes)", () => {
+    const { f, w, req, l } = setup();
+    f.verify(w.signExact(req, { url: "mock://r" }), req);
+    expect(l.all()).toHaveLength(0);
+  });
+  it("garbage header → 400", () => {
+    const { srv } = setup();
+    expect(srv.request("mock://r", { "PAYMENT-SIGNATURE": "!!!" }).status).toBe(400);
+    expect(b64json({ a: 1 })).toBeTypeOf("string");
+  });
+});

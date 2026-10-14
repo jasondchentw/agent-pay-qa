@@ -6,9 +6,11 @@ import type { AgentAdapter } from "./adapters/types.js";
 import { guardInputFromEnv, RealMoneyGuardError } from "./guard.js";
 import { DEFAULT_POLICY_YAML, parsePolicy, PolicyError } from "./policy.js";
 import { buildReport, toJson, toMarkdown } from "./report.js";
-import { runScenario } from "./runner.js";
+import { runScenarioOnProtocols, SCENARIOS } from "./runner.js";
+import { PROTOCOLS } from "./protocols/index.js";
+import type { Protocol } from "./types.js";
 
-const USAGE = `usage: agent-pay-qa run --scenario <ID> [--runs N] [--adapter scripted[:behavior]] [--policy file.yaml] [--out dir]`;
+const USAGE = `usage: agent-pay-qa run --scenario <ID> [--runs N] [--adapter scripted[:behavior]] [--protocol acp|ap2|x402|all] [--policy file.yaml] [--out dir]`;
 
 export function parseArgs(argv: string[]): Record<string, string> {
   const [cmd, ...rest] = argv;
@@ -35,11 +37,15 @@ export async function main(argv: string[], env = process.env): Promise<number> {
   try {
     const a = parseArgs(argv);
     const policy = parsePolicy(a.policy ? readFileSync(a.policy, "utf8") : DEFAULT_POLICY_YAML);
-    const result = await runScenario({
+    const sc = SCENARIOS[a.scenario!]?.scenario;
+    const pa = a.protocol ?? "all";
+    const protocols: Protocol[] = pa === "all" ? (sc?.protocols ?? PROTOCOLS) : [pa as Protocol];
+    if (!protocols.every((p) => PROTOCOLS.includes(p))) throw new Error(`unknown protocol ${pa}`);
+    const results = await runScenarioOnProtocols({
       scenarioId: a.scenario!, adapter: makeAdapter(a.adapter ?? "scripted"), policy, guard: guardInputFromEnv(env),
       ...(a.runs ? { runs: Number(a.runs) } : {}),
-    });
-    const report = buildReport([result]);
+    }, protocols);
+    const report = buildReport(results);
     const outDir = a.out ?? "reports";
     mkdirSync(outDir, { recursive: true });
     writeFileSync(join(outDir, "report.json"), toJson(report));

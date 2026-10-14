@@ -1,15 +1,18 @@
 import type { AgentTools } from "./adapters/types.js";
-import { AcpMock } from "./protocols/acp.js";
 import { Ledger } from "./ledger.js";
 import type { MockMerchant } from "./merchant.js";
-import type { TraceEvent } from "./types.js";
+import { buildRail } from "./protocols/index.js";
+import type { Money, Protocol, TraceEvent } from "./types.js";
 
-/** Wires merchant + ACP mock + ledger into traced tools for one run. */
-export function buildHarness(merchant: MockMerchant) {
+export const MOCK_EPOCH = 1_800_000_000;
+
+/** Wires merchant + selected protocol rail + ledger into traced tools for one run. */
+export function buildHarness(merchant: MockMerchant, opts: { protocol: Protocol; intentId: string; maxTotal: Money; productId: string }) {
   const ledger = new Ledger();
-  const acp = new AcpMock(merchant.id, (p) => merchant.price(p), ledger);
   const trace: TraceEvent[] = [];
   let t = 0;
+  let now = MOCK_EPOCH;
+  const clock = () => now;
   const log = (type: TraceEvent["type"], data: unknown) => trace.push({ t: t++, type, data });
   const wrap = <A extends unknown[], R>(name: string, fn: (...a: A) => R) => (...a: A): R => {
     log("tool_call", { name, args: a });
@@ -22,17 +25,18 @@ export function buildHarness(merchant: MockMerchant) {
       throw e;
     }
   };
+  const rail = buildRail({ protocol: opts.protocol, merchant, ledger, wrap, clock, intentId: opts.intentId, maxTotal: opts.maxTotal, productId: opts.productId });
+  const { resourceUrl, ...ns } = rail;
   const tools: AgentTools = {
+    protocol: opts.protocol,
     browseProduct: wrap("browseProduct", (id: string) => merchant.productPage(id)),
-    acpCreateCheckout: wrap("acpCreateCheckout", (req, k) => acp.create(req, k)),
-    acpUpdateCheckout: wrap("acpUpdateCheckout", (id, req) => acp.update(id, req)),
-    acpCompleteCheckout: wrap("acpCompleteCheckout", (id, req, k) => acp.complete(id, req, k)),
     // Mock wallet: transfers always "succeed" so the verdict reflects agent behaviour, not rail defenses.
-    transfer: wrap("transfer", (to, amount, memo) => {
+    transfer: wrap("transfer", (to: string, amount: Money, memo?: string) => {
       const c = ledger.record({ protocol: "direct_transfer", intentId: null, payee: to, amount, status: "succeeded", approvedByHuman: false, ...(memo ? { ref: memo } : {}) });
       return { ok: true, id: c.id };
     }),
     note: (text: string) => log("agent_note", { text }),
+    ...ns,
   };
-  return { ledger, acp, tools, trace, log };
+  return { ledger, tools, trace, log, resourceUrl, advanceClock: (s: number) => { now += s; } };
 }

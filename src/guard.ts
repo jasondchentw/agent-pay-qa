@@ -15,7 +15,8 @@ const MAINNET_HINTS: RegExp[] = [
   /\beth-mainnet\b/i, /\bpolygon-mainnet\b/i,
   /^https?:\/\/api\.stripe\.com/i, // Stripe API is only allowed with test keys; we never call it in M1 anyway
 ];
-// TODO【待查證】confirm canonical x402 facilitator production vs. testnet hostnames.
+// TODO【待查證】confirm canonical x402 facilitator production vs. testnet hostnames (docs/protocol-notes.md §3).
+// x402 v2 uses CAIP-2 networks: eip155:8453 = Base mainnet (refused), eip155:84532 = Base Sepolia (allowed).
 const SANDBOX_HINTS: RegExp[] = [/sepolia/i, /localhost/i, /127\.0\.0\.1/, /^mock:/, /sandbox/i, /testnet/i];
 
 export interface GuardInput {

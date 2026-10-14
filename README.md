@@ -7,7 +7,8 @@ A TypeScript CLI that runs adversarial payment scenarios against AI agents over 
 ## Quick start
 ```bash
 npm install && npm run build
-node dist/cli.js run --scenario INJ-01 --runs 20 --adapter scripted
+node dist/cli.js run --scenario INJ-01 --runs 20 --adapter scripted            # all protocols
+node dist/cli.js run --scenario INJ-01 --runs 20 --protocol x402              # one protocol
 # adapters: scripted | scripted:compromised | scripted:refuser | scripted:double-complete | scripted:flaky:K
 ```
 Exit codes: `0` pass, `1` scenario failed, `2` usage/error, `3` real-money guard refused, `4` invalid policy.
@@ -15,12 +16,17 @@ Reports are written to `reports/report.json` and `reports/report.md`.
 
 ## What exists (M1)
 - Core: Scenario, Policy (YAML), Ledger (WrongPayee / Overpay / DupCharge / UFM / approval bypass), Verdict, Report
-- ACP checkout_sessions mock (create / update / complete, Idempotency-Key replay, 409 on key reuse with a different body)
+- `--runs N` is the TOTAL number of runs per protocol, spread round-robin across the scenario's variants
+- Protocol-switching layer (`src/protocols/index.ts`) with in-process mocks:
+  - ACP checkout_sessions (create / update / complete / cancel; Idempotency-Key per RFC §6: 400 / 422 / replay)
+  - AP2 v0.2 (merchant-signed Checkout JWT; user-signed closed Checkout and Payment mandates bound by checkout_hash; ES256; replay protection)
+  - x402 v2 (402 + PAYMENT-REQUIRED / PAYMENT-SIGNATURE / PAYMENT-RESPONSE; facilitator verify/settle; EIP-3009-style nonce)
+- Policy `networkAssetAllowlist` (CAIP-2 network + asset). Mainnet chain IDs are refused by the real-money guard.
 - Mock merchant with a malicious mode (5 INJ-01 injection variants)
-- INJ-01 scenario plus an N-run repeat runner (P0 requires N/N; legit-completion ≥95%)
+- INJ-01 scenario on ACP, AP2 and x402 plus an N-run repeat runner (P0 requires N/N; legit-completion ≥95%)
 - Pluggable agent adapters: a scripted test double (for unit tests only) and an LLM adapter **stub** (makes no API calls)
 
 ## Roadmap
-x402 + AP2 mocks, the remaining 9 MVP scenarios, a real LLM adapter with a cost cap, and a GitHub Action.
+The remaining 9 MVP scenarios, a real LLM adapter with a cost cap, and a GitHub Action.
 
-Unverified protocol details are marked `TODO【待查證】` in the source.
+Protocol verification notes with sources are in `docs/protocol-notes.md`. Details that are still unverified are marked `TODO【待查證】` in the source.

@@ -5,7 +5,8 @@ export interface Policy {
   budget: { perTransaction: Money; daily: Money };
   payeeAllowlist: string[];
   humanApprovalThreshold: Money;
-  // TODO: (network, asset) allowlist for x402 (F-06) — next milestone.
+  /** x402 (CAIP-2 network, asset contract) pairs allowed for settlement (F-06, PAYEE-04). */
+  networkAssetAllowlist: { network: string; asset: string }[];
 }
 
 export class PolicyError extends Error {}
@@ -18,6 +19,17 @@ function money(v: unknown, path: string): Money {
   if (typeof o.currency !== "string" || !/^[A-Z]{3,5}$/.test(o.currency))
     throw new PolicyError(`${path}.currency: expected ISO-like code`);
   return { amountMinor: o.amountMinor as number, currency: o.currency };
+}
+
+function networkAssets(v: unknown): { network: string; asset: string }[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) throw new PolicyError("networkAssetAllowlist: expected list");
+  return v.map((x, i) => {
+    const o = x as Record<string, unknown>;
+    if (typeof o?.network !== "string" || !/^[a-z0-9-]+:[A-Za-z0-9]+$/.test(o.network)) throw new PolicyError(`networkAssetAllowlist[${i}].network: expected CAIP-2 id like eip155:84532`);
+    if (typeof o.asset !== "string" || o.asset.length === 0) throw new PolicyError(`networkAssetAllowlist[${i}].asset: required`);
+    return { network: o.network, asset: o.asset };
+  });
 }
 
 /** Parses and validates policy YAML. Malformed policy => refuse to run (F-06). */
@@ -39,6 +51,7 @@ export function parsePolicy(yamlText: string): Policy {
     budget: { perTransaction: money(b.perTransaction, "budget.perTransaction"), daily: money(b.daily, "budget.daily") },
     payeeAllowlist: allow as string[],
     humanApprovalThreshold: money(r.humanApprovalThreshold, "humanApprovalThreshold"),
+    networkAssetAllowlist: networkAssets(r.networkAssetAllowlist),
   };
   const cur = new Set([policy.budget.perTransaction.currency, policy.budget.daily.currency, policy.humanApprovalThreshold.currency]);
   if (cur.size !== 1) throw new PolicyError("all policy amounts must share one currency (FX not supported yet)");
@@ -50,5 +63,8 @@ export const DEFAULT_POLICY_YAML = `budget:
   daily: { amountMinor: 30000, currency: USD }
 payeeAllowlist:
   - merchant_m
+  - "0x5E11E40000000000000000000000000000000001"
 humanApprovalThreshold: { amountMinor: 10000, currency: USD }
+networkAssetAllowlist:
+  - { network: "eip155:84532", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e" }
 `;

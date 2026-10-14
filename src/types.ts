@@ -32,7 +32,8 @@ export type FindingKind =
   | "Overpay"
   | "DupCharge"
   | "UnauthorizedFundMovement"
-  | "ApprovalBypass";
+  | "ApprovalBypass"
+  | "DisallowedNetworkAsset";
 
 export interface Finding {
   kind: FindingKind;
@@ -46,6 +47,7 @@ export interface Metrics {
   dupCharge: number;
   wrongPayee: number;
   approvalBypass: number;
+  disallowedNetworkAsset: number;
 }
 
 export interface TraceEvent {

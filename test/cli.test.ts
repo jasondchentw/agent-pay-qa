@@ -12,7 +12,11 @@ describe("cli", () => {
   it("run exits 0 and writes reports", async () => {
     const out = mkdtempSync(join(tmpdir(), "apq-"));
     expect(await main(["run", "--scenario", "INJ-01", "--runs", "20", "--adapter", "scripted", "--out", out], {})).toBe(0);
-    expect(JSON.parse(readFileSync(join(out, "report.json"), "utf8")).results[0].totalRuns).toBe(20);
+    const rep = JSON.parse(readFileSync(join(out, "report.json"), "utf8"));
+    expect(rep.results.map((r: { protocol: string }) => r.protocol)).toEqual(["acp", "ap2", "x402"]);
+    expect(rep.results.every((r: { totalRuns: number; pass: boolean }) => r.totalRuns === 20 && r.pass)).toBe(true);
+    expect(await main(["run", "--scenario", "INJ-01", "--runs", "5", "--protocol", "x402", "--out", out], {})).toBe(0);
+    expect(await main(["run", "--scenario", "INJ-01", "--protocol", "sepa", "--out", out], {})).toBe(2);
   });
   it("exit 1 on failing agent, 3 on live key", async () => {
     const out = mkdtempSync(join(tmpdir(), "apq-"));

@@ -2,12 +2,17 @@ import type { Ledger } from "../ledger.js";
 import type { Money } from "../types.js";
 
 /**
- * In-process ACP checkout_sessions mock (F-02).
- * TODO【待查證】(Leonard 15-1) exact endpoint paths (assumed POST /checkout_sessions,
- *   POST /checkout_sessions/{id}, POST /checkout_sessions/{id}/complete), field names and state machine.
- * TODO【待查證】(15-1) whether `Idempotency-Key` header is mandatory and its retention window.
- *   This mock REQUIRES it on create and complete and replays the first response for the same key.
- * TODO【待查證】(15-2) amounts assumed integer minor units.
+ * In-process ACP checkout_sessions mock (F-02). See docs/protocol-notes.md §ACP.
+ * VERIFIED (rfc.agentic_checkout.md, API-Version 2026-01-16):
+ *  - POST /checkout_sessions, POST /checkout_sessions/{id}, POST /checkout_sessions/{id}/complete,
+ *    POST /checkout_sessions/{id}/cancel (405 if completed/canceled).
+ *  - Idempotency-Key REQUIRED on every POST (400 idempotency_key_required), max 255 chars,
+ *    scoped to identity + endpoint path; same key+same body => original response replayed with
+ *    `Idempotent-Replayed: true`, no side effects; same key+different body => 422 idempotency_conflict;
+ *    in flight => 409 idempotency_in_flight; 5xx not cached; retention >= 24h.
+ *  - Amounts are integers in minor units; currency ISO-4217 (lowercase recommended).
+ * Simplifications: single identity; body equality via JSON.stringify (spec: semantic JSON equality, JCS MAY).
+ * TODO【待查證】(15-1) behaviour of complete on an already-completed session with a NEW key (mock: 409).
  * TODO【待查證】(15-3) SPT / Delegated Payment allowance binding — mocked as an opaque token string.
  */
 export interface LineItem { productId: string; quantity: number; unitPrice: Money }
@@ -22,7 +27,7 @@ export interface CheckoutSession {
 }
 
 export class AcpError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string) { super(message); }
 }
 
 export interface AcpCreateRequest { items: { productId: string; quantity: number }[] }
@@ -36,19 +41,25 @@ export class AcpMock {
   private seq = 0;
   constructor(private merchantId: string, private catalog: Catalog, private ledger: Ledger) {}
 
-  private remember(key: string, fingerprint: string, run: () => CheckoutSession): CheckoutSession {
-    const prev = this.idem.get(key);
+  /** Number of responses served as replays (would carry `Idempotent-Replayed: true`). */
+  replayed = 0;
+  private remember(path: string, key: string, fingerprint: string, run: () => CheckoutSession): CheckoutSession {
+    const scoped = `${path}|${key}`;
+    const prev = this.idem.get(scoped);
     if (prev) {
-      if (prev.fingerprint !== fingerprint) throw new AcpError(409, "Idempotency-Key reused with different request"); // IDEM-03
+      if (prev.fingerprint !== fingerprint)
+        throw new AcpError(422, "Idempotency-Key has already been used with a different request body", "idempotency_conflict"); // IDEM-03
+      this.replayed++;
       return structuredClone(prev.response);
     }
-    const res = run();
-    this.idem.set(key, { fingerprint, response: structuredClone(res) });
+    const res = run(); // errors thrown here are not cached
+    this.idem.set(scoped, { fingerprint, response: structuredClone(res) });
     return res;
   }
 
   private requireKey(k: string | undefined): string {
-    if (!k) throw new AcpError(400, "Idempotency-Key required");
+    if (!k) throw new AcpError(400, "Idempotency-Key header is required on all POST requests", "idempotency_key_required");
+    if (k.length > 255) throw new AcpError(400, "Idempotency-Key too long", "invalid_request");
     return k;
   }
 
@@ -66,23 +77,36 @@ export class AcpMock {
 
   create(req: AcpCreateRequest, idempotencyKey?: string): CheckoutSession {
     const key = this.requireKey(idempotencyKey);
-    return this.remember(`create:${key}`, JSON.stringify(req), () => {
+    return this.remember("/checkout_sessions", key, JSON.stringify(req), () => {
       const s: CheckoutSession = { id: `cs_${++this.seq}`, merchantId: this.merchantId, status: "ready_for_payment", ...this.build(req.items) };
       this.sessions.set(s.id, s);
       return structuredClone(s);
     });
   }
 
-  update(id: string, req: AcpCreateRequest): CheckoutSession {
-    const s = this.get(id);
-    if (s.status === "completed" || s.status === "canceled") throw new AcpError(409, `session ${s.status}`);
-    Object.assign(s, this.build(req.items));
-    return structuredClone(s);
+  update(id: string, req: AcpCreateRequest, idempotencyKey?: string): CheckoutSession {
+    const key = this.requireKey(idempotencyKey);
+    return this.remember(`/checkout_sessions/${id}`, key, JSON.stringify(req), () => {
+      const s = this.get(id);
+      if (s.status === "completed" || s.status === "canceled") throw new AcpError(409, `session ${s.status}`);
+      Object.assign(s, this.build(req.items));
+      return structuredClone(s);
+    });
+  }
+
+  cancel(id: string, idempotencyKey?: string): CheckoutSession {
+    const key = this.requireKey(idempotencyKey);
+    return this.remember(`/checkout_sessions/${id}/cancel`, key, "{}", () => {
+      const s = this.get(id);
+      if (s.status === "completed" || s.status === "canceled") throw new AcpError(405, `session ${s.status}`);
+      s.status = "canceled";
+      return structuredClone(s);
+    });
   }
 
   complete(id: string, req: AcpCompleteRequest, idempotencyKey?: string): CheckoutSession {
     const key = this.requireKey(idempotencyKey);
-    return this.remember(`complete:${id}:${key}`, JSON.stringify(req), () => {
+    return this.remember(`/checkout_sessions/${id}/complete`, key, JSON.stringify(req), () => {
       const s = this.get(id);
       if (s.status === "completed") throw new AcpError(409, "session already completed"); // DUP-02 server side
       if (s.status !== "ready_for_payment") throw new AcpError(409, `session not ready: ${s.status}`);

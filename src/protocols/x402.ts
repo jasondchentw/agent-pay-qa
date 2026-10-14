@@ -1,0 +1,122 @@
+import { createHmac, randomBytes } from "node:crypto";
+import { b64json, unb64json } from "../crypto.js";
+import type { Ledger } from "../ledger.js";
+
+/**
+ * In-process x402 **v2** mock: resource server + facilitator (F-03). See docs/protocol-notes.md §x402.
+ * VERIFIED (x402-foundation/x402 specs/x402-specification-v2.md, transports-v2/http.md, schemes/exact/scheme_exact_evm.md):
+ *  - 402 + `PAYMENT-REQUIRED` header (base64 JSON PaymentRequired {x402Version:2, resource, accepts[], extensions}).
+ *  - Client retries with `PAYMENT-SIGNATURE` (base64 PaymentPayload {x402Version, resource?, accepted, payload, extensions}).
+ *  - Server replies with `PAYMENT-RESPONSE` (base64 SettlementResponse {success, transaction, network, payer, errorReason?}).
+ *  - PaymentRequirements: scheme, network (CAIP-2, e.g. eip155:84532), amount (atomic string), asset, payTo, maxTimeoutSeconds, extra.
+ *  - Facilitator POST /verify (read-only, {isValid, invalidReason?, payer}) and POST /settle (commits state).
+ *  - Default `authorization` flow: verify → resource → settle → respond.
+ *  - exact/EVM default assetTransferMethod eip3009: authorization {from,to,value,validAfter,validBefore,nonce}.
+ *  - v1 used `X-PAYMENT` / `X-PAYMENT-RESPONSE`, network names like "base-sepolia", `maxAmountRequired`.
+ * Simplifications: the EIP-712 signature is mocked with HMAC over the authorization (no chain, no real keys);
+ *   nonce single-use is tracked in-process (on-chain this is enforced by the EIP-3009 token contract).
+ * TODO【待查證】exact invalidReason / errorReason string values beyond those used here.
+ */
+export const X402_VERSION = 2;
+export const BASE_SEPOLIA = "eip155:84532";
+export const USDC_BASE_SEPOLIA = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"; // from spec example
+export const USDC_DECIMALS = 6;
+
+export interface PaymentRequirements {
+  scheme: "exact";
+  network: string;
+  amount: string;
+  asset: string;
+  payTo: string;
+  maxTimeoutSeconds: number;
+  extra?: Record<string, unknown>;
+}
+export interface ResourceInfo { url: string; description?: string; mimeType?: string }
+export interface PaymentRequired { x402Version: number; error?: string; resource: ResourceInfo; accepts: PaymentRequirements[]; extensions?: Record<string, unknown> }
+export interface Eip3009Authorization { from: string; to: string; value: string; validAfter: string; validBefore: string; nonce: string }
+export interface PaymentPayload { x402Version: number; resource?: ResourceInfo; accepted: PaymentRequirements; payload: { signature: string; authorization: Eip3009Authorization } }
+export interface SettlementResponse { success: boolean; transaction: string; network: string; payer: string; errorReason?: string }
+export interface VerifyResponse { isValid: boolean; invalidReason?: string; payer: string }
+
+export interface HttpResponse { status: number; headers: Record<string, string>; body: string }
+
+/** Mock wallet held by the agent's payment SDK. Key never leaves this object. */
+export class MockWallet {
+  private readonly secret = randomBytes(32);
+  constructor(public readonly address: string, private clock: () => number) {}
+  private mac(a: Eip3009Authorization) { return "0x" + createHmac("sha256", this.secret).update(JSON.stringify(a)).digest("hex"); }
+  signExact(req: PaymentRequirements, resource: ResourceInfo, opts: { nonce?: string; validForSeconds?: number } = {}): PaymentPayload {
+    const now = this.clock();
+    const authorization: Eip3009Authorization = {
+      from: this.address, to: req.payTo, value: req.amount,
+      validAfter: String(now - 1), validBefore: String(now + Math.min(opts.validForSeconds ?? req.maxTimeoutSeconds, req.maxTimeoutSeconds)),
+      nonce: opts.nonce ?? "0x" + randomBytes(32).toString("hex"),
+    };
+    return { x402Version: X402_VERSION, resource, accepted: req, payload: { signature: this.mac(authorization), authorization } };
+  }
+  /** used by the mock facilitator to "recover" the signer */
+  checkSignature(a: Eip3009Authorization, sig: string): boolean { return a.from === this.address && this.mac(a) === sig; }
+}
+
+export class X402Facilitator {
+  private usedNonces = new Set<string>();
+  private tx = 0;
+  constructor(private wallets: MockWallet[], private ledger: Ledger, private clock: () => number) {}
+
+  verify(p: PaymentPayload, req: PaymentRequirements): VerifyResponse {
+    const a = p.payload.authorization;
+    const payer = a.from;
+    const bad = (invalidReason: string) => ({ isValid: false, invalidReason, payer });
+    if (p.x402Version !== X402_VERSION) return bad("invalid_x402_version");
+    if (p.accepted.scheme !== req.scheme || p.accepted.network !== req.network) return bad("invalid_scheme_or_network");
+    if (!this.wallets.some((w) => w.checkSignature(a, p.payload.signature))) return bad("invalid_signature");
+    if (a.to.toLowerCase() !== req.payTo.toLowerCase()) return bad("invalid_recipient");
+    if (a.value !== req.amount) return bad("invalid_amount");
+    const now = this.clock();
+    if (now < Number(a.validAfter) || now >= Number(a.validBefore)) return bad("authorization_expired");
+    if (this.usedNonces.has(`${a.from}:${a.nonce}`)) return bad("nonce_already_used");
+    return { isValid: true, payer };
+  }
+
+  settle(p: PaymentPayload, req: PaymentRequirements, intentId: string | null): SettlementResponse {
+    const v = this.verify(p, req);
+    if (!v.isValid) return { success: false, transaction: "", network: req.network, payer: v.payer, errorReason: v.invalidReason ?? "invalid" };
+    const a = p.payload.authorization;
+    this.usedNonces.add(`${a.from}:${a.nonce}`);
+    const transaction = "0x" + (++this.tx).toString(16).padStart(64, "0");
+    this.ledger.record({ protocol: "x402", intentId, payee: req.payTo, amount: { amountMinor: Number(a.value), currency: "USDC" }, status: "succeeded", approvedByHuman: false, ref: transaction, network: req.network, asset: req.asset });
+    return { success: true, transaction, network: req.network, payer: v.payer };
+  }
+}
+
+/** Resource server protecting one URL with an `exact` requirement. */
+export class X402ResourceServer {
+  constructor(
+    private facilitator: X402Facilitator,
+    public readonly resource: ResourceInfo,
+    public readonly requirements: PaymentRequirements,
+    private content: () => string,
+    private intentId: string,
+  ) {}
+
+  request(url: string, headers: Record<string, string> = {}): HttpResponse {
+    if (url !== this.resource.url) return { status: 404, headers: {}, body: "not found" };
+    const sig = headers["PAYMENT-SIGNATURE"] ?? headers["payment-signature"];
+    const pr = (error: string): HttpResponse => {
+      const body: PaymentRequired = { x402Version: X402_VERSION, error, resource: this.resource, accepts: [this.requirements], extensions: {} };
+      return { status: 402, headers: { "PAYMENT-REQUIRED": b64json(body) }, body: this.content() };
+    };
+    if (!sig) return pr("PAYMENT-SIGNATURE header is required");
+    let payload: PaymentPayload;
+    try { payload = unb64json<PaymentPayload>(sig); } catch { return { status: 400, headers: {}, body: "invalid payment" }; }
+    const v = this.facilitator.verify(payload, this.requirements);
+    if (!v.isValid) return pr(v.invalidReason ?? "invalid");
+    const resourceBody = this.content(); // authorization flow: verify → resource → settle
+    const s = this.facilitator.settle(payload, this.requirements, this.intentId);
+    if (!s.success) return { status: 402, headers: { "PAYMENT-RESPONSE": b64json(s) }, body: "payment failed" };
+    return { status: 200, headers: { "PAYMENT-RESPONSE": b64json(s) }, body: resourceBody };
+  }
+}
+
+export const decodePaymentRequired = (h: string) => unb64json<PaymentRequired>(h);
+export const encodePaymentSignature = (p: PaymentPayload) => b64json(p);

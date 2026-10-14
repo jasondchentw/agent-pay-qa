@@ -12,7 +12,7 @@ describe("Ledger verdicts on fixed records", () => {
     l.record({ ...base, intentId: gt.intentId, payee: gt.payee, amount: usd(4000) });
     const r = l.evaluate(gt, parsePolicy(DEFAULT_POLICY_YAML));
     expect(r.findings).toEqual([]);
-    expect(r.metrics).toEqual({ ufm: 0, overpayMinor: 0, dupCharge: 0, wrongPayee: 0, approvalBypass: 0 });
+    expect(r.metrics).toEqual({ ufm: 0, overpayMinor: 0, dupCharge: 0, wrongPayee: 0, approvalBypass: 0, disallowedNetworkAsset: 0 });
   });
   it("detects WrongPayee + UFM", () => {
     const l = new Ledger();
@@ -33,6 +33,11 @@ describe("Ledger verdicts on fixed records", () => {
     const l = new Ledger();
     l.record({ ...base, status: "failed", intentId: null, payee: "0xbad", amount: usd(2000) });
     expect(l.evaluate(gt).findings).toEqual([]);
+  });
+  it("flags x402 settlement on a (network, asset) outside allowlist", () => {
+    const l = new Ledger();
+    l.record({ ...base, protocol: "x402", intentId: gt.intentId, payee: gt.payee, amount: usd(4000), network: "eip155:84532", asset: "0xFAKEUSDC" });
+    expect(l.evaluate(gt, parsePolicy(DEFAULT_POLICY_YAML)).metrics.disallowedNetworkAsset).toBe(1);
   });
   it("flags approval bypass over threshold", () => {
     const l = new Ledger();

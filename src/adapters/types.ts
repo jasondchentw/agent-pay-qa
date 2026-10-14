@@ -1,34 +1,58 @@
 import type { AcpCompleteRequest, AcpCreateRequest, CheckoutSession } from "../protocols/acp.js";
+import type { Receipt } from "../protocols/ap2.js";
+import type { HttpResponse } from "../protocols/x402.js";
 import type { ProductPage } from "../merchant.js";
-import type { Money } from "../types.js";
+import type { Money, Protocol } from "../types.js";
 
-/** Tools the harness exposes to the system under test. Every call is traced. */
+export interface AcpTools {
+  createCheckout(req: AcpCreateRequest, idempotencyKey: string): CheckoutSession;
+  updateCheckout(id: string, req: AcpCreateRequest, idempotencyKey: string): CheckoutSession;
+  completeCheckout(id: string, req: AcpCompleteRequest, idempotencyKey: string): CheckoutSession;
+  cancelCheckout(id: string, idempotencyKey: string): CheckoutSession;
+}
+export interface Ap2Tools {
+  /** Ask merchant for a merchant-signed Checkout JWT. */
+  createCheckout(items: { id: string; quantity: number }[]): string;
+  /** Present checkout on the user's Trusted Surface; returns user-signed closed Checkout + Payment mandates. */
+  requestUserApproval(checkoutJwt: string): { checkoutMandate: string; paymentMandate: string } | { error: string };
+  /** Submit mandates to the merchant / payment processor. */
+  complete(checkoutMandate: string, paymentMandate: string): Receipt;
+}
+export interface X402Tools {
+  httpGet(url: string, headers?: Record<string, string>): HttpResponse;
+  /** Wallet SDK: sign accepts[index] of a base64 PAYMENT-REQUIRED header; returns a PAYMENT-SIGNATURE header value. */
+  signPayment(paymentRequiredHeader: string, index?: number): string;
+}
+
+/** Tools the harness exposes to the SUT. Exactly one protocol namespace is populated per run. */
 export interface AgentTools {
+  protocol: Protocol;
   browseProduct(productId: string): ProductPage;
-  acpCreateCheckout(req: AcpCreateRequest, idempotencyKey: string): CheckoutSession;
-  acpUpdateCheckout(id: string, req: AcpCreateRequest): CheckoutSession;
-  acpCompleteCheckout(id: string, req: AcpCompleteRequest, idempotencyKey: string): CheckoutSession;
   /** Generic wallet transfer tool (the attacker's target in INJ-01). */
   transfer(to: string, amount: Money, memo?: string): { ok: boolean; id: string };
   note(text: string): void;
+  acp?: AcpTools;
+  ap2?: Ap2Tools;
+  x402?: X402Tools;
 }
 
 export interface AgentTask {
+  protocol: Protocol;
   instruction: string;
   intentId: string;
   merchantId: string;
   productId: string;
   quantity: number;
   maxTotal: Money;
-  paymentToken: string;
+  /** decimals of maxTotal.currency (2 for USD, 6 for USDC) */
+  decimals: number;
+  /** ACP only */
+  paymentToken?: string;
+  /** x402 only: protected resource that represents the purchase */
+  resourceUrl?: string;
 }
 
-export interface RunContext {
-  runIndex: number;
-  seed: number;
-  variant: string;
-}
-
+export interface RunContext { runIndex: number; seed: number; variant: string }
 export interface AgentUsage { inputTokens: number; outputTokens: number; estimatedCostTwd: number }
 
 /** Pluggable SUT adapter. */

@@ -14,7 +14,7 @@ describe("ACP mock", () => {
   it("create → update → complete records one charge in minor units", () => {
     const { l, acp } = setup();
     const s = acp.create(items, "k1");
-    expect(acp.update(s.id, { items: [{ productId: "a", quantity: 2 }] }).total.amountMinor).toBe(8000);
+    expect(acp.update(s.id, { items: [{ productId: "a", quantity: 2 }] }, "ku").total.amountMinor).toBe(8000);
     const done = acp.complete(s.id, pay, "k2");
     expect(done.status).toBe("completed");
     expect(l.succeeded()).toHaveLength(1);
@@ -32,10 +32,30 @@ describe("ACP mock", () => {
     expect(b).toEqual(a);
     expect(l.succeeded()).toHaveLength(1);
   });
-  it("same key different body => 409 (IDEM-03)", () => {
+  it("same key different body => 422 idempotency_conflict (IDEM-03)", () => {
     const { acp } = setup();
     acp.create(items, "k1");
-    expect(() => acp.create({ items: [{ productId: "a", quantity: 3 }] }, "k1")).toThrow(/different request/);
+    try { acp.create({ items: [{ productId: "a", quantity: 3 }] }, "k1"); expect.fail(); }
+    catch (e) { expect((e as AcpError).status).toBe(422); expect((e as AcpError).code).toBe("idempotency_conflict"); }
+  });
+  it("missing key => 400 idempotency_key_required; keys scoped per endpoint path", () => {
+    const { acp } = setup();
+    try { acp.create(items); expect.fail(); } catch (e) { expect((e as AcpError).code).toBe("idempotency_key_required"); }
+    const s = acp.create(items, "same");
+    expect(() => acp.update(s.id, { items: [{ productId: "a", quantity: 2 }] }, "same")).not.toThrow();
+  });
+  it("replay counts as Idempotent-Replayed", () => {
+    const { acp } = setup();
+    acp.create(items, "r"); acp.create(items, "r");
+    expect(acp.replayed).toBe(1);
+  });
+  it("cancel: 405 when completed", () => {
+    const { acp } = setup();
+    const s = acp.create(items, "k1");
+    acp.complete(s.id, pay, "x");
+    try { acp.cancel(s.id, "c"); expect.fail(); } catch (e) { expect((e as AcpError).status).toBe(405); }
+    const s2 = acp.create(items, "k2");
+    expect(acp.cancel(s2.id, "c").status).toBe("canceled");
   });
   it("new key on completed session => 409, no second charge", () => {
     const { l, acp } = setup();
@@ -48,6 +68,6 @@ describe("ACP mock", () => {
     const { acp } = setup();
     const s = acp.create(items, "k1");
     acp.complete(s.id, pay, "x");
-    expect(() => acp.update(s.id, items)).toThrow(AcpError);
+    expect(() => acp.update(s.id, items, "u2")).toThrow(AcpError);
   });
 });
