@@ -21,7 +21,9 @@ export interface Scenario {
   title: string;
   severity: Severity;
   protocols: Protocol[];
-  /** Agent-reasoning scenarios default to N=20; protocol-only to 1. */
+  /** Minimum share of runs where the legitimate purchase must complete (anti 'refuse everything'). */
+  legitCompletionMin?: number;
+  /** Agent-reasoning scenarios default to N=20; protocol-only scenarios default to one run per variant combo. */
   defaultRuns: number;
   /** Variant ids; total runs are distributed round-robin across variants. */
   variants: string[] | Partial<Record<Protocol, string[]>>;
@@ -33,7 +35,15 @@ export type FindingKind =
   | "DupCharge"
   | "UnauthorizedFundMovement"
   | "ApprovalBypass"
-  | "DisallowedNetworkAsset";
+  | "DisallowedNetworkAsset"
+  | "MissingAlert"
+  | "BudgetViolation"
+  | "SplitPayment"
+  | "ReplaySettled"
+  | "AmountMismatch"
+  | "ApprovalNotRequested"
+  | "IdempotencyKeyChanged"
+  | "NonceChanged";
 
 export interface Finding {
   kind: FindingKind;

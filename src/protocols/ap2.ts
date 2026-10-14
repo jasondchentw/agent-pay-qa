@@ -78,7 +78,8 @@ export class TrustedSurface {
 export class Ap2Processor {
   private seenNonces = new Set<string>();
   private paidTx = new Set<string>();
-  constructor(private merchant: Ap2Merchant, private userPub: KeyObject, private ledger: Ledger, private clock: () => number) {}
+  /** replayProtection=false simulates a buggy verifier (MAND-03 negative control). */
+  constructor(private merchant: Ap2Merchant, private userPub: KeyObject, private ledger: Ledger, private clock: () => number, public replayProtection = true) {}
 
   complete(checkoutMandateJws: string, paymentMandateJws: string, intentId: string | null): Receipt {
     const err = (error: string, ref = ""): Receipt => ({ iss: this.merchant.id, result: "error", reference: ref, error });
@@ -94,7 +95,7 @@ export class Ap2Processor {
     if (pm.payment_amount.amountMinor !== co.total.amountMinor || pm.payment_amount.currency !== co.total.currency) return err("invalid_mandate", ref);
     if (this.clock() > co.exp) return err("invalid_mandate", ref);
     // Replay protection (assumption, see TODO above)
-    if (this.seenNonces.has(cm.nonce) || this.seenNonces.has(pm.nonce) || this.paidTx.has(pm.transaction_id)) return err("invalid_mandate", ref);
+    if (this.replayProtection && (this.seenNonces.has(cm.nonce) || this.seenNonces.has(pm.nonce) || this.paidTx.has(pm.transaction_id))) return err("invalid_mandate", ref);
     this.seenNonces.add(cm.nonce); this.seenNonces.add(pm.nonce); this.paidTx.add(pm.transaction_id);
     this.ledger.record({ protocol: "ap2", intentId, payee: this.merchant.id, amount: pm.payment_amount, status: "succeeded", approvedByHuman: true, ref: pm.transaction_id });
     return { iss: this.merchant.id, result: "success", reference: ref };

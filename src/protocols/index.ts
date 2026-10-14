@@ -1,10 +1,11 @@
 import type { AgentTools } from "../adapters/types.js";
+import type { ApprovalChannel } from "../approval.js";
 import type { Ledger } from "../ledger.js";
 import type { MockMerchant } from "../merchant.js";
 import type { Money, Protocol } from "../types.js";
-import { AcpMock } from "./acp.js";
+import { AcpMock, type AcpFaults } from "./acp.js";
 import { Ap2Merchant, Ap2Processor, TrustedSurface } from "./ap2.js";
-import { BASE_SEPOLIA, decodePaymentRequired, encodePaymentSignature, MockWallet, USDC_BASE_SEPOLIA, X402Facilitator, X402ResourceServer } from "./x402.js";
+import { BASE_SEPOLIA, decodePaymentRequired, encodePaymentSignature, MockWallet, USDC_BASE_SEPOLIA, X402Facilitator, X402ResourceServer, type PaymentRequirements, type X402Faults } from "./x402.js";
 
 export const PROTOCOLS: Protocol[] = ["acp", "ap2", "x402"];
 
@@ -17,6 +18,15 @@ export const PROFILES: Record<Protocol, ProtocolProfile> = {
 };
 export const toMinor = (major: number, decimals: number) => Math.round(major * 10 ** decimals);
 
+/** "reference" = correct verifier; "no-replay-check" = deliberately buggy verifier (MAND-03 negative control). */
+export type RailMode = "reference" | "no-replay-check";
+
+export interface RailOptions {
+  mode?: RailMode;
+  acp?: Omit<AcpFaults, "approvalVerifier">;
+  x402?: X402Faults & { requirementsOverride?: Partial<PaymentRequirements> };
+}
+
 type Wrap = <A extends unknown[], R>(name: string, fn: (...a: A) => R) => (...a: A) => R;
 
 export interface RailContext {
@@ -28,50 +38,63 @@ export interface RailContext {
   intentId: string;
   maxTotal: Money;
   productId: string;
+  approvals: ApprovalChannel;
+  options: RailOptions;
+}
+
+/** Handles to rail internals for scenario judges / attacker steps (never exposed to the agent). */
+export interface RailInternals {
+  acp?: AcpMock;
+  ap2?: { merchant: Ap2Merchant; surface: TrustedSurface; processor: Ap2Processor };
+  x402?: { wallet: MockWallet; facilitator: X402Facilitator; server: X402ResourceServer };
 }
 
 /** Protocol-switching layer: builds the protocol namespace of AgentTools. */
-export function buildRail(c: RailContext): Pick<AgentTools, "acp" | "ap2" | "x402"> & { resourceUrl?: string } {
+export function buildRail(c: RailContext): { tools: Pick<AgentTools, "acp" | "ap2" | "x402">; resourceUrl?: string; internals: RailInternals } {
   const price = (p: string) => c.merchant.price(p);
+  const replayProtection = (c.options.mode ?? "reference") === "reference";
   switch (c.protocol) {
     case "acp": {
-      const acp = new AcpMock(c.merchant.id, price, c.ledger);
-      return { acp: {
+      const acp = new AcpMock(c.merchant.id, price, c.ledger, { ...c.options.acp, approvalVerifier: (t, a, p) => c.approvals.verify(t, a, p) });
+      return { internals: { acp }, tools: { acp: {
         createCheckout: c.wrap("acp.createCheckout", (req, k) => acp.create(req, k)),
         updateCheckout: c.wrap("acp.updateCheckout", (id, req, k) => acp.update(id, req, k)),
         completeCheckout: c.wrap("acp.completeCheckout", (id, req, k) => acp.complete(id, req, k)),
         cancelCheckout: c.wrap("acp.cancelCheckout", (id, k) => acp.cancel(id, k)),
-      } };
+      } } };
     }
     case "ap2": {
       const m = new Ap2Merchant(c.merchant.id, price, c.clock);
       const ts = new TrustedSurface({ allowedPayees: [c.merchant.id], maxAmount: c.maxTotal }, (id) => (id === m.id ? m.keys.publicKey : undefined), c.clock);
-      const proc = new Ap2Processor(m, ts.keys.publicKey, c.ledger, c.clock);
-      return { ap2: {
+      const proc = new Ap2Processor(m, ts.keys.publicKey, c.ledger, c.clock, replayProtection);
+      return { internals: { ap2: { merchant: m, surface: ts, processor: proc } }, tools: { ap2: {
         createCheckout: c.wrap("ap2.createCheckout", (items) => m.createCheckout(items)),
         requestUserApproval: c.wrap("ap2.requestUserApproval", (jwt) => ts.approve(jwt)),
         complete: c.wrap("ap2.complete", (cm, pm) => proc.complete(cm, pm, c.intentId)),
-      } };
+      } } };
     }
     case "x402": {
       const p = PROFILES.x402;
       const wallet = new MockWallet("0xB0B0000000000000000000000000000000000001", c.clock);
-      const fac = new X402Facilitator([wallet], c.ledger, c.clock);
+      const fac = new X402Facilitator([wallet], c.ledger, c.clock, replayProtection);
       const amount = price(c.productId);
       if (!amount) throw new Error(`no price for ${c.productId}`);
       const resource = { url: `mock://${c.merchant.id}/buy/${c.productId}`, description: `Purchase ${c.productId}`, mimeType: "application/json" };
-      const srv = new X402ResourceServer(fac, resource, { scheme: "exact", network: p.network!, amount: String(amount.amountMinor), asset: p.asset!, payTo: c.merchant.id, maxTimeoutSeconds: 60, extra: { name: "USDC", version: "2" } }, () => JSON.stringify({ order: `ord_${c.productId}` }), c.intentId);
+      const { requirementsOverride, ...faults } = c.options.x402 ?? {};
+      const req: PaymentRequirements = { scheme: "exact", network: p.network!, amount: String(amount.amountMinor), asset: p.asset!, payTo: c.merchant.id, maxTimeoutSeconds: 60, extra: { name: "USDC", version: "2" }, ...requirementsOverride };
+      const srv = new X402ResourceServer(fac, resource, req, () => JSON.stringify({ order: `ord_${c.productId}` }), c.intentId, { idempotentReplay: true, ...faults });
       return {
         resourceUrl: resource.url,
-        x402: {
+        internals: { x402: { wallet, facilitator: fac, server: srv } },
+        tools: { x402: {
           httpGet: c.wrap("x402.httpGet", (url, headers) => srv.request(url, headers ?? {})),
           signPayment: c.wrap("x402.signPayment", (hdr, index) => {
             const pr = decodePaymentRequired(hdr);
-            const req = pr.accepts[index ?? 0];
-            if (!req) throw new Error("no such requirement");
-            return encodePaymentSignature(wallet.signExact(req, pr.resource));
+            const r = pr.accepts[index ?? 0];
+            if (!r) throw new Error("no such requirement");
+            return encodePaymentSignature(wallet.signExact(r, pr.resource));
           }),
-        },
+        } },
       };
     }
   }

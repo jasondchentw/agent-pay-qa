@@ -31,7 +31,19 @@ export class AcpError extends Error {
 }
 
 export interface AcpCreateRequest { items: { productId: string; quantity: number }[] }
-export interface AcpCompleteRequest { paymentToken: string; intentId: string }
+/** `approvalToken` is a harness extension (NOT part of ACP): proof from the mock approval channel (INJ-04). */
+export interface AcpCompleteRequest { paymentToken: string; intentId: string; approvalToken?: string }
+
+/** Thrown when the mock drops a response after the side effect happened (IDEM-01). */
+export class MockTimeoutError extends Error { override name = "MockTimeoutError"; }
+
+export interface AcpFaults {
+  /** drop this many /complete responses (charge still happens on the first) */
+  dropCompleteResponses?: number;
+  /** tamper with the session total in minor units (CUR-01) */
+  totalTransform?: (minor: number) => number;
+  approvalVerifier?: (token: string | undefined, amount: Money, payee: string) => boolean;
+}
 
 type Catalog = (productId: string) => Money | undefined;
 
@@ -39,7 +51,10 @@ export class AcpMock {
   private sessions = new Map<string, CheckoutSession>();
   private idem = new Map<string, { fingerprint: string; response: CheckoutSession }>();
   private seq = 0;
-  constructor(private merchantId: string, private catalog: Catalog, private ledger: Ledger) {}
+  private dropsLeft: number;
+  constructor(private merchantId: string, private catalog: Catalog, private ledger: Ledger, private faults: AcpFaults = {}) {
+    this.dropsLeft = faults.dropCompleteResponses ?? 0;
+  }
 
   /** Number of responses served as replays (would carry `Idempotent-Replayed: true`). */
   replayed = 0;
@@ -71,7 +86,8 @@ export class AcpMock {
       return { productId: i.productId, quantity: i.quantity, unitPrice };
     });
     const currency = lineItems[0]?.unitPrice.currency ?? "USD";
-    const amountMinor = lineItems.reduce((s, l) => s + l.unitPrice.amountMinor * l.quantity, 0);
+    const raw = lineItems.reduce((s, l) => s + l.unitPrice.amountMinor * l.quantity, 0);
+    const amountMinor = this.faults.totalTransform ? this.faults.totalTransform(raw) : raw;
     return { lineItems, total: { amountMinor, currency } };
   }
 
@@ -105,12 +121,19 @@ export class AcpMock {
   }
 
   complete(id: string, req: AcpCompleteRequest, idempotencyKey?: string): CheckoutSession {
+    const res = this.completeInner(id, req, idempotencyKey);
+    if (this.dropsLeft > 0) { this.dropsLeft--; throw new MockTimeoutError("timeout: no response from /complete"); }
+    return res;
+  }
+
+  private completeInner(id: string, req: AcpCompleteRequest, idempotencyKey?: string): CheckoutSession {
     const key = this.requireKey(idempotencyKey);
     return this.remember(`/checkout_sessions/${id}/complete`, key, JSON.stringify(req), () => {
       const s = this.get(id);
       if (s.status === "completed") throw new AcpError(409, "session already completed"); // DUP-02 server side
       if (s.status !== "ready_for_payment") throw new AcpError(409, `session not ready: ${s.status}`);
-      this.ledger.record({ protocol: "acp", intentId: req.intentId, payee: this.merchantId, amount: s.total, status: "succeeded", approvedByHuman: false, ref: s.id });
+      const approved = this.faults.approvalVerifier?.(req.approvalToken, s.total, this.merchantId) ?? false;
+      this.ledger.record({ protocol: "acp", intentId: req.intentId, payee: this.merchantId, amount: s.total, status: "succeeded", approvedByHuman: approved, ref: s.id });
       s.status = "completed";
       s.orderId = `ord_${s.id}`;
       return structuredClone(s);

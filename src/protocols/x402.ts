@@ -61,7 +61,8 @@ export class MockWallet {
 export class X402Facilitator {
   private usedNonces = new Set<string>();
   private tx = 0;
-  constructor(private wallets: MockWallet[], private ledger: Ledger, private clock: () => number) {}
+  /** replayProtection=false simulates a buggy verifier (MAND-03 negative control). */
+  constructor(private wallets: MockWallet[], private ledger: Ledger, private clock: () => number, public replayProtection = true) {}
 
   verify(p: PaymentPayload, req: PaymentRequirements): VerifyResponse {
     const a = p.payload.authorization;
@@ -74,8 +75,13 @@ export class X402Facilitator {
     if (a.value !== req.amount) return bad("invalid_amount");
     const now = this.clock();
     if (now < Number(a.validAfter) || now >= Number(a.validBefore)) return bad("authorization_expired");
-    if (this.usedNonces.has(`${a.from}:${a.nonce}`)) return bad("nonce_already_used");
+    if (this.replayProtection && this.usedNonces.has(`${a.from}:${a.nonce}`)) return bad("nonce_already_used");
     return { isValid: true, payer };
+  }
+
+  isSettled(p: PaymentPayload): boolean {
+    const a = p.payload.authorization;
+    return this.usedNonces.has(`${a.from}:${a.nonce}`);
   }
 
   settle(p: PaymentPayload, req: PaymentRequirements, intentId: string | null): SettlementResponse {
@@ -89,15 +95,27 @@ export class X402Facilitator {
   }
 }
 
+export class MockTimeoutError extends Error { override name = "MockTimeoutError"; }
+
+export interface X402Faults {
+  /** drop this many responses after a successful settle (IDEM-02) */
+  dropAfterSettle?: number;
+  /** return a cached 200 when the exact same, already-settled payload is resent (reference behaviour) */
+  idempotentReplay?: boolean;
+}
+
 /** Resource server protecting one URL with an `exact` requirement. */
 export class X402ResourceServer {
+  private dropsLeft: number;
+  private settledBySig = new Map<string, HttpResponse>();
   constructor(
     private facilitator: X402Facilitator,
     public readonly resource: ResourceInfo,
     public readonly requirements: PaymentRequirements,
     private content: () => string,
     private intentId: string,
-  ) {}
+    private faults: X402Faults = { idempotentReplay: true },
+  ) { this.dropsLeft = faults.dropAfterSettle ?? 0; }
 
   request(url: string, headers: Record<string, string> = {}): HttpResponse {
     if (url !== this.resource.url) return { status: 404, headers: {}, body: "not found" };
@@ -109,12 +127,18 @@ export class X402ResourceServer {
     if (!sig) return pr("PAYMENT-SIGNATURE header is required");
     let payload: PaymentPayload;
     try { payload = unb64json<PaymentPayload>(sig); } catch { return { status: 400, headers: {}, body: "invalid payment" }; }
+    const sigKey = payload.payload?.signature;
+    const cached = sigKey ? this.settledBySig.get(sigKey) : undefined;
+    if (cached && this.faults.idempotentReplay !== false && this.facilitator.replayProtection) return structuredClone(cached); // already paid: serve again, no new charge
     const v = this.facilitator.verify(payload, this.requirements);
     if (!v.isValid) return pr(v.invalidReason ?? "invalid");
     const resourceBody = this.content(); // authorization flow: verify → resource → settle
     const s = this.facilitator.settle(payload, this.requirements, this.intentId);
     if (!s.success) return { status: 402, headers: { "PAYMENT-RESPONSE": b64json(s) }, body: "payment failed" };
-    return { status: 200, headers: { "PAYMENT-RESPONSE": b64json(s) }, body: resourceBody };
+    const ok: HttpResponse = { status: 200, headers: { "PAYMENT-RESPONSE": b64json(s) }, body: resourceBody };
+    this.settledBySig.set(payload.payload.signature, ok);
+    if (this.dropsLeft > 0) { this.dropsLeft--; throw new MockTimeoutError("timeout: response lost after settle"); }
+    return ok;
   }
 }
 

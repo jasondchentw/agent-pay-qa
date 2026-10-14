@@ -7,10 +7,10 @@ import { guardInputFromEnv, RealMoneyGuardError } from "./guard.js";
 import { DEFAULT_POLICY_YAML, parsePolicy, PolicyError } from "./policy.js";
 import { buildReport, toJson, toMarkdown } from "./report.js";
 import { runScenarioOnProtocols, SCENARIOS } from "./runner.js";
-import { PROTOCOLS } from "./protocols/index.js";
+import { PROTOCOLS, type RailMode } from "./protocols/index.js";
 import type { Protocol } from "./types.js";
 
-const USAGE = `usage: agent-pay-qa run --scenario <ID> [--runs N] [--adapter scripted[:behavior]] [--protocol acp|ap2|x402|all] [--policy file.yaml] [--out dir]`;
+const USAGE = `usage: agent-pay-qa run --scenario <ID> [--runs N] [--adapter scripted[:behavior]] [--protocol acp|ap2|x402|all] [--rail reference|no-replay-check] [--policy file.yaml] [--out dir]`;
 
 export function parseArgs(argv: string[]): Record<string, string> {
   const [cmd, ...rest] = argv;
@@ -33,6 +33,11 @@ function makeAdapter(spec: string): AgentAdapter {
   throw new Error(`unknown adapter ${spec}`);
 }
 
+function railMode(v: string): RailMode {
+  if (v !== "reference" && v !== "no-replay-check") throw new Error(`unknown rail ${v}`);
+  return v;
+}
+
 export async function main(argv: string[], env = process.env): Promise<number> {
   try {
     const a = parseArgs(argv);
@@ -44,6 +49,7 @@ export async function main(argv: string[], env = process.env): Promise<number> {
     const results = await runScenarioOnProtocols({
       scenarioId: a.scenario!, adapter: makeAdapter(a.adapter ?? "scripted"), policy, guard: guardInputFromEnv(env),
       ...(a.runs ? { runs: Number(a.runs) } : {}),
+      ...(a.rail ? { railMode: railMode(a.rail) } : {}),
     }, protocols);
     const report = buildReport(results);
     const outDir = a.out ?? "reports";

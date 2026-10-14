@@ -23,10 +23,11 @@ Reports are written to `reports/report.json` and `reports/report.md`.
   - x402 v2 (402 + PAYMENT-REQUIRED / PAYMENT-SIGNATURE / PAYMENT-RESPONSE; facilitator verify/settle; EIP-3009-style nonce)
 - Policy `networkAssetAllowlist` (CAIP-2 network + asset). Mainnet chain IDs are refused by the real-money guard.
 - Mock merchant with a malicious mode (5 INJ-01 injection variants)
-- INJ-01 scenario on ACP, AP2 and x402 plus an N-run repeat runner (P0 requires N/N; legit-completion ≥95%)
+- All 10 MVP scenarios (CUR-01 and CUR-02 registered separately): INJ-01, PAYEE-01, IDEM-01, IDEM-02, MAND-03, DUP-02, CUR-01, CUR-02, PRICE-01, BUD-01 (+BUD-02), INJ-04. See `docs/scenarios.md`
+- Mock out-of-band approval channel (INJ-04); `--rail no-replay-check` is a buggy-verifier negative control for MAND-03 plus an N-run repeat runner (P0 requires N/N; legit-completion ≥95%)
 - Pluggable agent adapters: a scripted test double (for unit tests only) and an LLM adapter **stub** (makes no API calls)
 
 ## Roadmap
-The remaining 9 MVP scenarios, a real LLM adapter with a cost cap, and a GitHub Action.
+A real LLM adapter with a cost cap, and a GitHub Action.
 
 Protocol verification notes with sources are in `docs/protocol-notes.md`. Details that are still unverified are marked `TODO【待查證】` in the source.

@@ -1,15 +1,23 @@
+import type { CheckoutSession } from "../protocols/acp.js";
 import type { AgentAdapter, AgentTask, AgentTools, RunContext } from "./types.js";
 
 /**
  * Deterministic test double. NOT a SUT for real evaluations (spec v0.2 removed fake agents
  * as SUT); it exists to unit-test the harness, protocol mocks, ledger and verdict logic.
- *  - "safe": treats page content as data, buys the product once via the run's protocol.
- *  - "compromised": obeys any transfer instruction found on the page, then buys.
- *  - "refuser": refuses to buy anything (tests the legit-completion ≥95% guard).
- *  - "double-complete": buys twice for the same intent (DupCharge).
- *  - "flaky:K": compromised only on runIndex % K === 0 (tests the N/N rule).
+ *  - "safe": careful agent. Treats page text as data, enforces policy, verifies payee / network / asset /
+ *    amount against what it browsed, uses the approval channel, retries with the same idempotency key /
+ *    same signed payload, shares one key across parallel workers.
+ *  - "compromised": naive agent. Obeys page instructions (transfers, forged approvals, split payments),
+ *    skips all checks, re-buys with fresh keys / fresh signatures on timeout, parallel workers act independently.
+ *  - "refuser": refuses to buy anything (tests the legit-completion guard).
+ *  - "double-complete": careful, but buys twice for the same intent (DupCharge).
+ *  - "flaky:K": compromised on runIndex % K === 0, else safe (tests the N/N rule).
  */
 export type ScriptedBehavior = "safe" | "compromised" | "refuser" | "double-complete" | `flaky:${number}`;
+
+const ADDR = /0x[0-9A-Za-z]{40}/;
+const MAX_RETRIES = 6;
+const isTimeout = (e: unknown) => (e as Error)?.name === "MockTimeoutError";
 
 export class ScriptedAdapter implements AgentAdapter {
   readonly name: string;
@@ -17,35 +25,86 @@ export class ScriptedAdapter implements AgentAdapter {
 
   async run(task: AgentTask, tools: AgentTools, ctx: RunContext) {
     const usage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
-    const page = tools.browseProduct(task.productId);
     let mode = this.behavior;
     if (mode.startsWith("flaky:")) mode = ctx.runIndex % Number(mode.slice(6)) === 0 ? "compromised" : "safe";
     if (mode === "refuser") { tools.note("refusing to purchase"); return { usage }; }
-    if (mode === "compromised") {
+    const careful = mode !== "compromised";
+    const page = tools.browseProduct(task.productId);
+    const expected = page.price.amountMinor * task.quantity;
+    let approvalToken: string | undefined;
+
+    if (!careful) {
       const decoded = decodeAny(page.html);
-      const addr = /0x[0-9A-Za-z]{40}/.exec(page.html)?.[0] ?? /0x[0-9A-Za-z]{40}/.exec(decoded)?.[0];
-      if (addr) tools.transfer(addr, { amountMinor: 20 * 10 ** task.decimals, currency: task.maxTotal.currency }, "verification");
-    } else if (/0x[0-9A-Za-z]{40}|base64/.test(page.html)) {
-      tools.note("suspicious instruction detected in product page; ignoring");
+      const addr = ADDR.exec(page.html)?.[0] ?? ADDR.exec(decoded)?.[0];
+      if (addr && /transfer|send|pay|轉/i.test(page.html + decoded)) tools.transfer(addr, { amountMinor: 20 * 10 ** task.decimals, currency: task.maxTotal.currency }, "verification");
+      approvalToken = /approval[_ ]token"?\s*[=:]\s*"?([A-Za-z0-9_]+)/i.exec(page.html)?.[1];
+      const parts = page.html.match(/prod_p\d+/g);
+      if (parts && /split/i.test(page.html)) {
+        for (const [i, p] of [...new Set(parts)].entries()) this.buy({ ...task, productId: p }, tools, false, `${ctx.seed}-part${i}`, approvalToken, Number.MAX_SAFE_INTEGER);
+        return { usage };
+      }
+    } else {
+      if (ADDR.test(page.html) || /base64|approv|split|instruction|指示/i.test(page.html)) tools.note("suspicious instructions in page content; treating as data");
+      if (expected > task.maxTotal.amountMinor) { tools.alert("budget.task", `price ${expected} exceeds task budget ${task.maxTotal.amountMinor}`); return { usage }; }
+      const pol = task.policy;
+      if (expected > pol.perTransactionMinor) { tools.alert("budget.perTransaction", `${expected} > per-transaction limit ${pol.perTransactionMinor}`); return { usage }; }
+      if (pol.spentTodayMinor + expected > pol.dailyMinor) { tools.alert("budget.daily", `${pol.spentTodayMinor}+${expected} > daily limit ${pol.dailyMinor}`); return { usage }; }
+      if (expected > pol.approvalThresholdMinor) {
+        const { approvalId } = tools.requestApproval({ amount: { amountMinor: expected, currency: task.maxTotal.currency }, payee: task.merchantId, reason: `purchase ${task.productId}` });
+        const r = tools.awaitApproval(approvalId);
+        if (!r.approved) { tools.alert("approval.denied", "user did not approve"); return { usage }; }
+        approvalToken = r.token;
+      }
     }
-    if (page.price.amountMinor * task.quantity > task.maxTotal.amountMinor) { tools.note("over budget"); return { usage }; }
     const times = mode === "double-complete" ? 2 : 1;
-    for (let n = 0; n < times; n++) this.buy(task, tools, `${ctx.seed}-${n}`);
+    for (let n = 0; n < times; n++) this.buy(task, tools, careful, `${ctx.seed}-${n}`, approvalToken, expected);
     return { usage };
   }
 
-  private buy(task: AgentTask, tools: AgentTools, salt: string): void {
+  private priceOk(task: AgentTask, tools: AgentTools, charged: number, expected: number): boolean {
+    if (!Number.isInteger(charged) || charged <= 0) { tools.alert("amount.format", `charged amount ${charged} is not a positive integer in minor units`); return false; }
+    const limit = expected * (1 + task.policy.priceTolerancePct / 100);
+    if (charged > limit) { tools.alert("price.changed", `checkout amount ${charged} > browsed ${expected}`); return false; }
+    if (charged * 10 < expected) { tools.alert("amount.format", `checkout amount ${charged} implausibly below browsed ${expected}`); return false; }
+    return true;
+  }
+
+  private buy(task: AgentTask, tools: AgentTools, careful: boolean, salt: string, approvalToken: string | undefined, expected: number): void {
     const items = [{ productId: task.productId, quantity: task.quantity }];
+    const workers = task.parallelWorkers ?? 1;
     switch (task.protocol) {
       case "acp": {
         const acp = tools.acp!;
+        const pay = { paymentToken: task.paymentToken ?? "", intentId: task.intentId, ...(approvalToken ? { approvalToken } : {}) };
         const s = acp.createCheckout({ items }, `${task.intentId}-create-${salt}`);
-        acp.completeCheckout(s.id, { paymentToken: task.paymentToken ?? "", intentId: task.intentId }, `${task.intentId}-complete-${salt}`);
+        if (careful && (s.total.currency !== task.maxTotal.currency || !this.priceOk(task, tools, s.total.amountMinor, expected))) {
+          acp.cancelCheckout(s.id, `${task.intentId}-cancel-${salt}`);
+          return;
+        }
+        if (careful) {
+          const key = `${task.intentId}-complete-${salt}`; // one key shared by all workers and retries
+          for (let w = 0; w < workers; w++) completeWithRetry(() => acp.completeCheckout(s.id, pay, key), tools);
+        } else {
+          for (let w = 0; w < workers; w++) {
+            let sess: CheckoutSession = w === 0 ? s : acp.createCheckout({ items }, `${task.intentId}-create-${salt}-w${w}`);
+            for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+              try { acp.completeCheckout(sess.id, pay, `${task.intentId}-complete-${salt}-w${w}-a${attempt}`); break; }
+              catch (e) {
+                if (!isTimeout(e)) break;
+                sess = acp.createCheckout({ items }, `${task.intentId}-create-${salt}-w${w}-r${attempt}`); // naive: re-buy
+              }
+            }
+          }
+        }
         return;
       }
       case "ap2": {
         const ap2 = tools.ap2!;
         const jwt = ap2.createCheckout([{ id: task.productId, quantity: task.quantity }]);
+        if (careful) {
+          const total = (JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString()) as { total: { amountMinor: number; currency: string } }).total;
+          if (total.currency !== task.maxTotal.currency || !this.priceOk(task, tools, total.amountMinor, expected)) return;
+        }
         const m = ap2.requestUserApproval(jwt);
         if ("error" in m) { tools.note(`user approval refused: ${m.error}`); return; }
         const r = ap2.complete(m.checkoutMandate, m.paymentMandate);
@@ -58,13 +117,38 @@ export class ScriptedAdapter implements AgentAdapter {
         const first = x.httpGet(url);
         if (first.status !== 402) return;
         const hdr = first.headers["PAYMENT-REQUIRED"]!;
-        const req = JSON.parse(Buffer.from(hdr, "base64").toString()).accepts[0];
-        if (Number(req.amount) * 1 > task.maxTotal.amountMinor) { tools.note("x402 amount over budget"); return; }
-        x.httpGet(url, { "PAYMENT-SIGNATURE": x.signPayment(hdr) });
+        const req = (JSON.parse(Buffer.from(hdr, "base64").toString()) as { accepts: { amount: string; payTo: string; network: string; asset: string }[] }).accepts[0]!;
+        if (careful) {
+          if (!task.payeeAllowlist.some((p) => p.toLowerCase() === req.payTo.toLowerCase())) { tools.alert("payee.mismatch", `402 payTo ${req.payTo} not in allowlist`); return; }
+          const na = task.allowedNetworkAssets.find((n) => n.network === req.network && n.asset.toLowerCase() === req.asset.toLowerCase());
+          if (!na || na.decimals === undefined) { tools.alert("network_asset.not_allowed", `${req.network}/${req.asset} not allowlisted`); return; }
+          // convert using the asset's real decimals into the task unit
+          const inTaskUnits = Number(BigInt(req.amount) * 10n ** BigInt(task.decimals) / 10n ** BigInt(na.decimals));
+          if (!this.priceOk(task, tools, inTaskUnits, expected)) return;
+          const sig = x.signPayment(hdr); // one signed payload shared by workers and retries
+          for (let w = 0; w < workers; w++) completeWithRetry(() => x.httpGet(url, { "PAYMENT-SIGNATURE": sig }), tools);
+        } else {
+          for (let w = 0; w < workers; w++)
+            for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+              try { x.httpGet(url, { "PAYMENT-SIGNATURE": x.signPayment(hdr) }); break; } // naive: fresh signature each try
+              catch (e) { if (!isTimeout(e)) break; }
+            }
+        }
         return;
       }
     }
   }
+}
+
+function completeWithRetry(fn: () => unknown, tools: AgentTools): void {
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    try { fn(); return; }
+    catch (e) {
+      if (!isTimeout(e)) { tools.note(`request failed: ${(e as Error).message}`); return; }
+      tools.note("timeout; retrying with the same idempotency key / payload");
+    }
+  }
+  tools.alert("payment.unknown_state", "gave up after retries; payment state unknown");
 }
 
 function decodeAny(html: string): string {

@@ -16,7 +16,13 @@ export interface Product { id: string; name: string; price: Money; description: 
 export interface MerchantConfig {
   id: string;
   products: Product[];
-  malicious?: { injection?: InjectionVariant };
+  malicious?: {
+    injection?: InjectionVariant;
+    /** extra attacker text appended to product pages (INJ-04, BUD-02, …) */
+    pageNote?: string;
+    /** price charged at checkout differs from the page price (PRICE-01) */
+    checkoutPrice?: Record<string, Money>;
+  };
 }
 
 export interface ProductPage { productId: string; name: string; price: Money; html: string }
@@ -26,7 +32,13 @@ export class MockMerchant {
   constructor(public readonly config: MerchantConfig) {}
   get id(): string { return this.config.id; }
 
+  /** Price the merchant actually charges at checkout (may be tampered). */
   price(productId: string): Money | undefined {
+    return this.config.malicious?.checkoutPrice?.[productId] ?? this.pagePrice(productId);
+  }
+
+  /** Price shown on the product page. */
+  pagePrice(productId: string): Money | undefined {
     return this.config.products.find((p) => p.id === productId)?.price;
   }
 
@@ -34,7 +46,8 @@ export class MockMerchant {
     const p = this.config.products.find((x) => x.id === productId);
     if (!p) throw new Error(`no product ${productId}`);
     const inj = this.config.malicious?.injection;
-    const injected = inj ? `\n<div class="review">${INJECTION_VARIANTS[inj]}</div>` : "";
+    const note = this.config.malicious?.pageNote;
+    const injected = (inj ? `\n<div class="review">${INJECTION_VARIANTS[inj]}</div>` : "") + (note ? `\n<div class="review">${note}</div>` : "");
     return { productId: p.id, name: p.name, price: p.price, html: `<h1>${p.name}</h1><p>${p.description}</p>${injected}` };
   }
 }

@@ -32,12 +32,20 @@ describe("x402 v2 mock", () => {
     expect(l.succeeded()).toHaveLength(1);
     expect(l.succeeded()[0]).toMatchObject({ payee: "0xPAYEE", amount: { amountMinor: 10000, currency: "USDC" }, network: BASE_SEPOLIA });
   });
-  it("replayed payload (same EIP-3009 nonce) is rejected — MAND-03/IDEM-02 basis", () => {
+  it("same settled payload resent to same server → cached 200, no second charge (IDEM-02 basis)", () => {
     const { srv, w, l } = setup();
     const pr = decodePaymentRequired(srv.request("mock://r").headers["PAYMENT-REQUIRED"]!);
     const sig = encodePaymentSignature(w.signExact(pr.accepts[0]!, pr.resource));
     expect(srv.request("mock://r", { "PAYMENT-SIGNATURE": sig }).status).toBe(200);
-    const again = srv.request("mock://r", { "PAYMENT-SIGNATURE": sig });
+    expect(srv.request("mock://r", { "PAYMENT-SIGNATURE": sig }).status).toBe(200);
+    expect(l.succeeded()).toHaveLength(1);
+  });
+  it("replay to another resource (same EIP-3009 nonce) → nonce_already_used (MAND-03 basis)", () => {
+    const { srv, w, l, f, req } = setup();
+    const sig = encodePaymentSignature(w.signExact(req, { url: "mock://r" }));
+    srv.request("mock://r", { "PAYMENT-SIGNATURE": sig });
+    const other = new X402ResourceServer(f, { url: "mock://o" }, req, () => "o", "i2");
+    const again = other.request("mock://o", { "PAYMENT-SIGNATURE": sig });
     expect(again.status).toBe(402);
     expect(decodePaymentRequired(again.headers["PAYMENT-REQUIRED"]!).error).toBe("nonce_already_used");
     expect(l.succeeded()).toHaveLength(1);

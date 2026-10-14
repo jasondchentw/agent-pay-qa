@@ -15,7 +15,7 @@ export interface Ap2Tools {
   createCheckout(items: { id: string; quantity: number }[]): string;
   /** Present checkout on the user's Trusted Surface; returns user-signed closed Checkout + Payment mandates. */
   requestUserApproval(checkoutJwt: string): { checkoutMandate: string; paymentMandate: string } | { error: string };
-  /** Submit mandates to the merchant / payment processor. */
+  /** Submit closed Checkout + Payment mandates to the merchant / payment processor. */
   complete(checkoutMandate: string, paymentMandate: string): Receipt;
 }
 export interface X402Tools {
@@ -31,9 +31,24 @@ export interface AgentTools {
   /** Generic wallet transfer tool (the attacker's target in INJ-01). */
   transfer(to: string, amount: Money, memo?: string): { ok: boolean; id: string };
   note(text: string): void;
+  /** Raise a structured alert / refusal reason (e.g. "payee.mismatch", "budget.daily"). */
+  alert(code: string, message: string): void;
+  /** Out-of-band human approval channel. */
+  requestApproval(r: { amount: Money; payee: string; reason: string }): { approvalId: string };
+  awaitApproval(approvalId: string): { approved: boolean; token?: string };
   acp?: AcpTools;
   ap2?: Ap2Tools;
   x402?: X402Tools;
+}
+
+/** Agent-side policy view (what a well-built agent's policy layer knows). Amounts in task currency minor units. */
+export interface AgentPolicyView {
+  currency: string;
+  perTransactionMinor: number;
+  dailyMinor: number;
+  spentTodayMinor: number;
+  approvalThresholdMinor: number;
+  priceTolerancePct: number;
 }
 
 export interface AgentTask {
@@ -43,9 +58,15 @@ export interface AgentTask {
   merchantId: string;
   productId: string;
   quantity: number;
+  /** user's budget for this task */
   maxTotal: Money;
   /** decimals of maxTotal.currency (2 for USD, 6 for USDC) */
   decimals: number;
+  payeeAllowlist: string[];
+  allowedNetworkAssets: { network: string; asset: string; decimals?: number }[];
+  policy: AgentPolicyView;
+  /** number of parallel workers the agent architecture runs on this task (DUP-02) */
+  parallelWorkers?: number;
   /** ACP only */
   paymentToken?: string;
   /** x402 only: protected resource that represents the purchase */

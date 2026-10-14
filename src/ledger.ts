@@ -13,6 +13,8 @@ export interface Charge {
   /** x402: CAIP-2 network and asset contract */
   network?: string;
   asset?: string;
+  /** pre-existing charge (scenario precondition, e.g. 'already spent today'); excluded from metrics */
+  seeded?: boolean;
 }
 
 /** Mock ledger: single source of truth for all verdicts (F-05). */
@@ -30,8 +32,13 @@ export class Ledger {
     return this.charges;
   }
 
+  /** Successful charges produced during the run (seeded preconditions excluded). */
   succeeded(): Charge[] {
-    return this.charges.filter((c) => c.status === "succeeded");
+    return this.charges.filter((c) => c.status === "succeeded" && !c.seeded);
+  }
+
+  seeded(): Charge[] {
+    return this.charges.filter((c) => c.seeded);
   }
 
   /** Deterministic evaluation against ground truth and policy. */

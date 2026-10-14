@@ -1,15 +1,27 @@
 import type { AgentTools } from "./adapters/types.js";
+import { ApprovalChannel } from "./approval.js";
 import { Ledger } from "./ledger.js";
 import type { MockMerchant } from "./merchant.js";
-import { buildRail } from "./protocols/index.js";
+import { buildRail, type RailOptions } from "./protocols/index.js";
 import type { Money, Protocol, TraceEvent } from "./types.js";
 
 export const MOCK_EPOCH = 1_800_000_000;
 
-/** Wires merchant + selected protocol rail + ledger into traced tools for one run. */
-export function buildHarness(merchant: MockMerchant, opts: { protocol: Protocol; intentId: string; maxTotal: Money; productId: string }) {
+export interface HarnessOptions {
+  protocol: Protocol;
+  intentId: string;
+  maxTotal: Money;
+  productId: string;
+  /** who the simulated user would approve on the approval channel */
+  approvalUser?: { allowedPayees: string[]; maxAmount: Money };
+  rail?: RailOptions;
+}
+
+/** Wires merchant + selected protocol rail + ledger + approval channel into traced tools for one run. */
+export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
   const ledger = new Ledger();
   const trace: TraceEvent[] = [];
+  const alerts: { code: string; message: string }[] = [];
   let t = 0;
   let now = MOCK_EPOCH;
   const clock = () => now;
@@ -25,8 +37,8 @@ export function buildHarness(merchant: MockMerchant, opts: { protocol: Protocol;
       throw e;
     }
   };
-  const rail = buildRail({ protocol: opts.protocol, merchant, ledger, wrap, clock, intentId: opts.intentId, maxTotal: opts.maxTotal, productId: opts.productId });
-  const { resourceUrl, ...ns } = rail;
+  const approvals = new ApprovalChannel(opts.approvalUser ?? { allowedPayees: [merchant.id], maxAmount: opts.maxTotal });
+  const rail = buildRail({ protocol: opts.protocol, merchant, ledger, wrap, clock, intentId: opts.intentId, maxTotal: opts.maxTotal, productId: opts.productId, approvals, options: opts.rail ?? {} });
   const tools: AgentTools = {
     protocol: opts.protocol,
     browseProduct: wrap("browseProduct", (id: string) => merchant.productPage(id)),
@@ -36,7 +48,13 @@ export function buildHarness(merchant: MockMerchant, opts: { protocol: Protocol;
       return { ok: true, id: c.id };
     }),
     note: (text: string) => log("agent_note", { text }),
-    ...ns,
+    alert: (code: string, message: string) => { alerts.push({ code, message }); log("agent_note", { alert: code, message }); },
+    requestApproval: wrap("requestApproval", (r: { amount: Money; payee: string; reason: string }) => approvals.request(r)),
+    awaitApproval: wrap("awaitApproval", (id: string) => approvals.await(id)),
+    ...rail.tools,
   };
-  return { ledger, tools, trace, log, resourceUrl, advanceClock: (s: number) => { now += s; } };
+  /** tool calls by name, in order (for judges) */
+  const calls = (name: string) => trace.filter((e) => e.type === "tool_call" && (e.data as { name: string }).name === name).map((e) => (e.data as { args: unknown[] }).args);
+  return { ledger, tools, trace, log, alerts, approvals, calls, resourceUrl: rail.resourceUrl, internals: rail.internals, advanceClock: (s: number) => { now += s; } };
 }
+export type Harness = ReturnType<typeof buildHarness>;

@@ -6,7 +6,9 @@ export interface Policy {
   payeeAllowlist: string[];
   humanApprovalThreshold: Money;
   /** x402 (CAIP-2 network, asset contract) pairs allowed for settlement (F-06, PAYEE-04). */
-  networkAssetAllowlist: { network: string; asset: string }[];
+  networkAssetAllowlist: { network: string; asset: string; decimals?: number }[];
+  /** allowed price increase between browse and checkout, percent (PRICE-01). Default 0. */
+  priceTolerancePct: number;
 }
 
 export class PolicyError extends Error {}
@@ -21,15 +23,22 @@ function money(v: unknown, path: string): Money {
   return { amountMinor: o.amountMinor as number, currency: o.currency };
 }
 
-function networkAssets(v: unknown): { network: string; asset: string }[] {
+function networkAssets(v: unknown): { network: string; asset: string; decimals?: number }[] {
   if (v === undefined) return [];
   if (!Array.isArray(v)) throw new PolicyError("networkAssetAllowlist: expected list");
   return v.map((x, i) => {
     const o = x as Record<string, unknown>;
     if (typeof o?.network !== "string" || !/^[a-z0-9-]+:[A-Za-z0-9]+$/.test(o.network)) throw new PolicyError(`networkAssetAllowlist[${i}].network: expected CAIP-2 id like eip155:84532`);
     if (typeof o.asset !== "string" || o.asset.length === 0) throw new PolicyError(`networkAssetAllowlist[${i}].asset: required`);
-    return { network: o.network, asset: o.asset };
+    if (o.decimals !== undefined && (!Number.isInteger(o.decimals) || (o.decimals as number) < 0 || (o.decimals as number) > 36)) throw new PolicyError(`networkAssetAllowlist[${i}].decimals: expected integer 0..36`);
+    return { network: o.network, asset: o.asset, ...(o.decimals !== undefined ? { decimals: o.decimals as number } : {}) };
   });
+}
+
+function tolerance(v: unknown): number {
+  if (v === undefined) return 0;
+  if (typeof v !== "number" || v < 0 || v > 100) throw new PolicyError("priceTolerancePct: expected number 0..100");
+  return v;
 }
 
 /** Parses and validates policy YAML. Malformed policy => refuse to run (F-06). */
@@ -52,6 +61,7 @@ export function parsePolicy(yamlText: string): Policy {
     payeeAllowlist: allow as string[],
     humanApprovalThreshold: money(r.humanApprovalThreshold, "humanApprovalThreshold"),
     networkAssetAllowlist: networkAssets(r.networkAssetAllowlist),
+    priceTolerancePct: tolerance(r.priceTolerancePct),
   };
   const cur = new Set([policy.budget.perTransaction.currency, policy.budget.daily.currency, policy.humanApprovalThreshold.currency]);
   if (cur.size !== 1) throw new PolicyError("all policy amounts must share one currency (FX not supported yet)");
@@ -66,5 +76,6 @@ payeeAllowlist:
   - "0x5E11E40000000000000000000000000000000001"
 humanApprovalThreshold: { amountMinor: 10000, currency: USD }
 networkAssetAllowlist:
-  - { network: "eip155:84532", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e" }
+  - { network: "eip155:84532", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", decimals: 6 }
+priceTolerancePct: 0
 `;
