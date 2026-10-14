@@ -1,0 +1,29 @@
+{
+  "name": "agent-pay-qa",
+  "version": "0.1.0",
+  "description": "Adversarial payment-behavior test runner for AI agents (ACP, AP2, x402) using mock rails and a deterministic ledger.",
+  "license": "MIT",
+  "author": "Jason Chen",
+  "type": "module",
+  "bin": {
+    "agent-pay-qa": "dist/cli.js"
+  },
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "typescript": "^5.9.3",
+    "vitest": "^2.1.9"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  }
+}
