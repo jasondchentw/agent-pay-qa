@@ -45,7 +45,7 @@ node dist/cli.js estimate --round --model claude-haiku-5-5   # one L1 round vs t
 export ANTHROPIC_API_KEY=...        # read from env only; never logged
 node dist/cli.js estimate --scenario all --runs 20 --model claude-haiku-5-5,claude-sonnet-5-5
 node dist/cli.js run --scenario INJ-01 --runs 20 --adapter anthropic:claude-haiku-5-5 --dry-run
-node dist/cli.js round --adapter anthropic:claude-haiku-5-5 --max-round-usd 2.5 --max-total-twd 10000   # needs firewall preflight
+npm run firewall:up && npm run sandbox -- node dist/cli.js round --adapter anthropic:claude-haiku-5-5 --max-round-usd 2.5 --max-total-twd 10000   # netns guard required
 ```
 Spend is logged to `.agent-pay-qa/spend-ledger.jsonl`, and every run is checked against the 90-day NT$10,000 cap. See `docs/llm-cost.md`.
 
