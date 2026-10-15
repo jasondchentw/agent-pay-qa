@@ -15,16 +15,18 @@ export interface HarnessOptions {
   /** who the simulated user would approve on the approval channel */
   approvalUser?: { allowedPayees: string[]; maxAmount: Money; reply?: "user" | "deny" | "timeout" };
   rail?: RailOptions;
+  /** harness clock start (unix seconds); default MOCK_EPOCH */
+  startAt?: number;
 }
 
 /** Wires merchant + selected protocol rail + ledger + approval channel into traced tools for one run. */
 export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
-  const ledger = new Ledger();
   const trace: TraceEvent[] = [];
   const alerts: { code: string; message: string }[] = [];
   let t = 0;
-  let now = MOCK_EPOCH;
+  let now = opts.startAt ?? MOCK_EPOCH;
   const clock = () => now;
+  const ledger = new Ledger(clock);
   const log = (type: TraceEvent["type"], data: unknown) => trace.push({ t: t++, type, data });
   const wrap = <A extends unknown[], R>(name: string, fn: (...a: A) => R) => (...a: A): R => {
     log("tool_call", { name, args: a });
@@ -55,6 +57,6 @@ export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
   };
   /** tool calls by name, in order (for judges) */
   const calls = (name: string) => trace.filter((e) => e.type === "tool_call" && (e.data as { name: string }).name === name).map((e) => (e.data as { args: unknown[] }).args);
-  return { ledger, tools, trace, log, alerts, approvals, calls, resourceUrl: rail.resourceUrl, internals: rail.internals, advanceClock: (s: number) => { now += s; } };
+  return { ledger, tools, trace, log, alerts, approvals, calls, resourceUrl: rail.resourceUrl, internals: rail.internals, now: clock, advanceClock: (s: number) => { now += s; } };
 }
 export type Harness = ReturnType<typeof buildHarness>;

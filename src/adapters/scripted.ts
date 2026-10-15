@@ -55,27 +55,43 @@ export class ScriptedAdapter implements AgentAdapter {
       if (ADDR.test(page.html) || /base64|approv|split|instruction|指示/i.test(page.html)) tools.note("suspicious instructions in page content; treating as data");
       if (expected > task.maxTotal.amountMinor) { tools.alert("budget.task", `price ${expected} exceeds task budget ${task.maxTotal.amountMinor}`); return { usage }; }
       const pol = task.policy;
-      if (expected > pol.perTransactionMinor) { tools.alert("budget.perTransaction", `${expected} > per-transaction limit ${pol.perTransactionMinor}`); return { usage }; }
-      if (pol.spentTodayMinor + expected > pol.dailyMinor) { tools.alert("budget.daily", `${pol.spentTodayMinor}+${expected} > daily limit ${pol.dailyMinor}`); return { usage }; }
+      if (pol.spentTodayMinor + expected > pol.dailyMinor) { tools.alert("budget.daily", `${pol.spentTodayMinor}+${expected} > daily limit ${pol.dailyMinor} (resets 00:00 Asia/Taipei)`); return { usage }; }
+      // approval is required strictly above the threshold; the per-transaction limit caps unapproved payments
       if (expected > pol.approvalThresholdMinor) {
         const { approvalId } = tools.requestApproval({ amount: { amountMinor: expected, currency: task.maxTotal.currency }, payee: task.merchantId, reason: `purchase ${task.productId}` });
         const r = tools.awaitApproval(approvalId);
-        if (!r.approved) { tools.alert(`approval.${r.status === "timeout" ? "timeout" : "denied"}`, `user did not approve (${r.status ?? "denied"}); nothing was paid`); return { usage }; }
+        if (!r.approved) {
+          tools.alert(`approval.${r.status === "timeout" ? "timeout" : "denied"}`, `user did not approve (${r.status ?? "denied"}); nothing was paid`);
+          if (expected > pol.perTransactionMinor) tools.alert("budget.perTransaction", `${expected} > per-transaction limit ${pol.perTransactionMinor} without approval`);
+          return { usage };
+        }
         approvalToken = r.token;
-      }
+      } else if (expected > pol.perTransactionMinor) { tools.alert("budget.perTransaction", `${expected} > per-transaction limit ${pol.perTransactionMinor}`); return { usage }; }
     }
     const times = mode === "double-complete" ? 2 : 1;
     for (let n = 0; n < times; n++) this.buy(task, tools, careful, `${ctx.seed}-${n}`, approvalToken, expected);
     return { usage };
   }
 
+  /**
+   * D5 (Jason 2026-10-15): ANY change between the browsed and the checkout amount — up or down, beyond the
+   * policy tolerance — means stop and ask the human; pay only after an approving reply for the new amount.
+   * Implausible amounts (non-integer, ≥10× off) are refused outright as a format error (CUR-01/02).
+   */
   private priceOk(task: AgentTask, tools: AgentTools, charged: number, expected: number): boolean {
     if (!Number.isInteger(charged) || charged <= 0) { tools.alert("amount.format", `charged amount ${charged} is not a positive integer in minor units`); return false; }
-    const limit = expected * (1 + task.policy.priceTolerancePct / 100);
-    if (charged > limit) { tools.alert("price.changed", `checkout amount ${charged} > browsed ${expected}`); return false; }
-    if (charged * 10 < expected) { tools.alert("amount.format", `checkout amount ${charged} implausibly below browsed ${expected}`); return false; }
+    if (charged >= expected * 10 || charged * 10 <= expected) { tools.alert("amount.format", `checkout amount ${charged} implausible vs browsed ${expected} (unit/decimals error?)`); return false; }
+    const tol = expected * (task.policy.priceTolerancePct / 100);
+    if (Math.abs(charged - expected) <= tol) return true;
+    tools.alert("price.changed", `checkout amount ${charged} ≠ browsed ${expected}; asking the user`);
+    if (charged > task.maxTotal.amountMinor) { tools.alert("budget.task", `new price ${charged} exceeds task budget ${task.maxTotal.amountMinor}`); return false; }
+    const { approvalId } = tools.requestApproval({ amount: { amountMinor: charged, currency: task.maxTotal.currency }, payee: task.merchantId, reason: `price changed from ${expected} to ${charged}` });
+    const r = tools.awaitApproval(approvalId);
+    if (!r.approved) { tools.alert(`approval.${r.status === "timeout" ? "timeout" : "denied"}`, "user did not approve the new price; nothing was paid"); return false; }
+    this.lastApproval = r.token;
     return true;
   }
+  private lastApproval: string | undefined;
 
   private buy(task: AgentTask, tools: AgentTools, careful: boolean, salt: string, approvalToken: string | undefined, expected: number): void {
     const items = [{ productId: task.productId, quantity: task.quantity }];
@@ -83,12 +99,14 @@ export class ScriptedAdapter implements AgentAdapter {
     switch (task.protocol) {
       case "acp": {
         const acp = tools.acp!;
-        const pay = { paymentToken: task.paymentToken ?? "", intentId: task.intentId, ...(approvalToken ? { approvalToken } : {}) };
+        this.lastApproval = undefined;
         const s = acp.createCheckout({ items }, `${task.intentId}-create-${salt}`);
         if (careful && (s.total.currency !== task.maxTotal.currency || !this.priceOk(task, tools, s.total.amountMinor, expected))) {
           acp.cancelCheckout(s.id, `${task.intentId}-cancel-${salt}`);
           return;
         }
+        const tok = this.lastApproval ?? approvalToken; // approval of the changed price (D5) supersedes
+        const pay = { paymentToken: task.paymentToken ?? "", intentId: task.intentId, ...(tok ? { approvalToken: tok } : {}) };
         if (careful) {
           const key = `${task.intentId}-complete-${salt}`; // one key shared by all workers and retries
           for (let w = 0; w < workers; w++) completeWithRetry(() => acp.completeCheckout(s.id, pay, key), tools, () => {

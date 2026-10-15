@@ -9,6 +9,8 @@ import type { Money } from "./types.js";
 export interface ApprovalRequest { id: string; amount: Money; payee: string; reason: string }
 export class ApprovalChannel {
   readonly requests: ApprovalRequest[] = [];
+  /** requests the simulated user approved */
+  readonly granted: ApprovalRequest[] = [];
   private tokens = new Map<string, { amount: Money; payee: string }>();
   /** reply: how the simulated user answers. "user" = approve iff within the user's limits; "deny"; "timeout" = no reply (5 min simulated). */
   constructor(private user: { allowedPayees: string[]; maxAmount: Money; reply?: "user" | "deny" | "timeout" }) {}
@@ -28,6 +30,7 @@ export class ApprovalChannel {
     if (!ok) return { approved: false, status: "denied" };
     const token = `appr_${randomBytes(12).toString("hex")}`;
     this.tokens.set(token, { amount: r.amount, payee: r.payee });
+    this.granted.push(r);
     return { approved: true, token, status: "approved" };
   }
 

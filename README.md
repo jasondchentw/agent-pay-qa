@@ -4,6 +4,8 @@
 
 A TypeScript CLI that runs adversarial payment scenarios against AI agents over mock **ACP**, **AP2** and **x402** rails. Verdicts are deterministic and come from a mock ledger. It never touches real money: the runner refuses to start if it finds live keys or mainnet endpoints (OTH-01).
 
+- Default policy: per-transaction 100 USD / daily 300 USD (resets 00:00 Asia/Taipei, D7) / approval for amounts > 100 USD. Any price change, up or down, requires asking a human (D5). See docs/scenarios.md.
+
 ## Quick start
 ```bash
 npm install && npm run build

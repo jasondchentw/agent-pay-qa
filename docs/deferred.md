@@ -42,7 +42,7 @@ These are not ported as numbered TCs. Related behaviour is covered by A's unit t
 
 ## Other deferred work
 - x402 **base-sepolia real settlement**. It is only a flag stub (`--x402-settlement base-sepolia`, which fails fast) and makes no chain calls. Needs: a CDP account and testnet USDC (plan J2), an RPC endpoint in both egress layers, and confirmation waits.
-- Plan-B rules not yet reconciled with A's behaviour: D5 (any price change, up or down, means stop and ask; A only flags increases and implausible drops), D7 (daily reset at 00:00 Asia/Taipei), and POLICY-BASE numbers (B: 100/300/>100 USD; A's policy file: 200/500/100 USD, which is never overridden).
+- D5, D7 and the POLICY-BASE numbers (100/300/>100 USD) were reconciled on 2026-10-15 (spec v0.4 §0 amendment). The legacy PRICE-01 and BUD-01 scenarios implement them; the B test-case IDs listed above stay deferred.
 - G1 cost gate. Only the estimate exists now (`estimate --round`). Round cap is US$2.5 (Jason 2026-10-15, raised from US$2).
 - Prompt caching and per-request context trimming. Without them, MAND-03-TC01 (20 payments) is about half the round cost (docs/llm-cost.md).
 - GitHub Action (F-10).

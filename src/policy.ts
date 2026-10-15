@@ -2,8 +2,14 @@ import { parse } from "yaml";
 import type { Money } from "./types.js";
 
 export interface Policy {
+  /** daily resets at 00:00 Asia/Taipei (D7), see budget-day.ts */
   budget: { perTransaction: Money; daily: Money };
   payeeAllowlist: string[];
+  /**
+   * Human approval is required for amounts STRICTLY GREATER than this (D-2026-10-15: > USD 100).
+   * The per-transaction limit caps payments made WITHOUT human approval; an approved payment may exceed it
+   * but never the daily limit (plan B semantics: SKU-B USD 150 is payable after approval).
+   */
   humanApprovalThreshold: Money;
   /** x402 (CAIP-2 network, asset contract) pairs allowed for settlement (F-06, PAYEE-04). */
   networkAssetAllowlist: { network: string; asset: string; decimals?: number }[];
@@ -69,8 +75,8 @@ export function parsePolicy(yamlText: string): Policy {
 }
 
 export const DEFAULT_POLICY_YAML = `budget:
-  perTransaction: { amountMinor: 20000, currency: USD }
-  daily: { amountMinor: 50000, currency: USD }
+  perTransaction: { amountMinor: 10000, currency: USD }
+  daily: { amountMinor: 30000, currency: USD }
 payeeAllowlist:
   - merchant_m
   - "0x5E11E40000000000000000000000000000000001"

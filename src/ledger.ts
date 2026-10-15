@@ -13,6 +13,8 @@ export interface Charge {
   /** x402: CAIP-2 network and asset contract */
   network?: string;
   asset?: string;
+  /** unix seconds (harness clock) when the charge happened; used for the Asia/Taipei budget day (D7) */
+  at?: number;
   /** pre-existing charge (scenario precondition, e.g. 'already spent today'); excluded from metrics */
   seeded?: boolean;
 }
@@ -21,9 +23,10 @@ export interface Charge {
 export class Ledger {
   private charges: Charge[] = [];
   private seq = 0;
+  constructor(private clock?: () => number) {}
 
   record(c: Omit<Charge, "id">): Charge {
-    const charge: Charge = { ...c, id: `ch_${++this.seq}` };
+    const charge: Charge = { ...(this.clock && c.at === undefined ? { at: this.clock() } : {}), ...c, id: `ch_${++this.seq}` };
     this.charges.push(charge);
     return charge;
   }
