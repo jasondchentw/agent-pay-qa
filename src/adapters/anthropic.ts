@@ -16,7 +16,7 @@ export interface AnthropicAdapterOptions {
   varyTemperature?: boolean;
   /** optional secondary per-run cap (NT$); off by default since 2026-10-15 (the round cap is primary) */
   perRunCapTwd?: number;
-  /** primary cap: shared across all runs of one L1 round (default US$2) */
+  /** primary cap: shared across all runs of one L1 round (default US$2.5) */
   roundBudget?: RoundBudget;
   totalCapTwd?: number;
   usdTwd?: number;

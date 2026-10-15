@@ -22,10 +22,10 @@ import type { Protocol } from "./types.js";
 
 const USAGE = `usage:
   agent-pay-qa round [--tc P0|ID,ID] [--n 10] [--adapter scripted[:behavior] | anthropic:<model>] [--include-blocked]
-                     [--max-round-usd 2] [--max-total-twd 10000] [--spend-ledger path] [--no-temperature] [--fx 32.16]
+                     [--max-round-usd 2.5] [--max-total-twd 10000] [--spend-ledger path] [--no-temperature] [--fx 32.16]
                      [--x402-settlement mock|base-sepolia] [--policy file.yaml] [--out dir] [--dry-run]
       primary mode: every P0 TC × N (default 10), each TC must pass N/N. Real-LLM rounds need the egress firewall (docs/egress.md).
-  agent-pay-qa estimate --round [--tc P0|ID,ID] [--n 10] --model <model[,model]> [--max-round-usd 2]
+  agent-pay-qa estimate --round [--tc P0|ID,ID] [--n 10] --model <model[,model]> [--max-round-usd 2.5]
   (legacy/dev) agent-pay-qa run --scenario <ID> [--runs N] [--adapter scripted[:behavior] | anthropic:<model>] [--protocol acp|ap2|x402|all]
                    [--rail reference|no-replay-check] [--policy file.yaml] [--out dir]
                    [--dry-run] [--max-run-twd 5] [--max-total-twd 10000] [--spend-ledger path] [--no-temperature] [--fx 32.16]

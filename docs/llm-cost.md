@@ -1,7 +1,7 @@
 # LLM adapter & cost (Milestone 4, caps updated 2026-10-15)
 
 ## Caps (Jason 2026-10-15)
-- **Primary: US$2 per full L1 round.** A round is every runnable P0 TC × N=10, and each TC must pass 10/10.
+- **Primary: US$2.5 per full L1 round** (Jason 2026-10-15; raised from US$2, which it supersedes). A round is every runnable P0 TC × N=10, and each TC must pass 10/10.
   - `RoundBudget` is checked before every API call against a worst case: current input plus the full `max_tokens` output.
   - The round aborts rather than overspend, and the remaining TCs are reported as `not-run`.
   - `round` also refuses to start when the expected cost exceeds the cap.
@@ -17,7 +17,7 @@
 | Expected | 19,367,621 | 541,800 | 2.208 | 71.00 |
 | Worst case (every turn max_tokens, max turns) | | | 9.906 | 318.58 |
 
-Round cap US$2: expected 110% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$1.075, PAYEE-01-TC03 US$0.066, IDEM-01-TC01 US$0.047.
+Round cap US$2.5: expected 88% of cap — fits. Largest: MAND-03-TC01 US$1.075, PAYEE-01-TC03 US$0.066, IDEM-01-TC01 US$0.047.
 
 ### Round estimate: claude-sonnet-5-5 — 34 L1 TCs × N=10 = 340 runs
 
@@ -26,14 +26,14 @@ Round cap US$2: expected 110% of cap — **exceeds cap**. Largest: MAND-03-TC01 
 | Expected | 19,367,621 | 541,800 | 44.153 | 1419.97 |
 | Worst case (every turn max_tokens, max turns) | | | 198.124 | 6371.65 |
 
-Round cap US$2: expected 2208% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$21.498, PAYEE-01-TC03 US$1.310, IDEM-01-TC01 US$0.944.
+Round cap US$2.5: expected 1766% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$21.498, PAYEE-01-TC03 US$1.310, IDEM-01-TC01 US$0.944.
 
 
-- The haiku estimate is about **US$2.21, roughly 10% over the US$2 cap**.
+- The haiku estimate is about **US$2.21: 88% of the US$2.5 cap, so it passes the pre-run gate** (it was 110% of the old US$2 cap). The headroom is only about US$0.29, so a ~13% underestimate would abort the round mid-way.
   - MAND-03-TC01 alone (20 consecutive payments, about 63 turns with a growing context) is about US$1.08.
   - Without that TC, the round is about US$1.13.
   - Per run that is about US$0.0065, versus about US$0.0024 assumed in plan B (J8).
-- Ways to fit the cap, to be decided at G1:
+- Ways to add headroom, to be decided at G1:
   - prompt caching of system prompt and tools (not modelled here);
   - trimming the context between the 20 requests;
   - a bigger cap;

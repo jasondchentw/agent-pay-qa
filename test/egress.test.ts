@@ -46,10 +46,10 @@ describe("firewall preflight", () => {
 });
 
 describe("round budget & settlement mode", () => {
-  it("US$2 default; check throws before overspending", () => {
+  it("US$2.5 default; check throws before overspending", () => {
     const b = new RoundBudget();
-    expect(b.capUsd).toBe(2);
-    b.add(1.9);
+    expect(b.capUsd).toBe(2.5);
+    b.add(2.4);
     expect(() => b.check(0.05)).not.toThrow();
     expect(() => b.check(0.2)).toThrow(RoundBudgetExceeded);
   });

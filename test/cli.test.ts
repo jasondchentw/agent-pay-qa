@@ -40,14 +40,16 @@ describe("cli", () => {
     const out = mkdtempSync(join(tmpdir(), "apq-"));
     const env = { ANTHROPIC_API_KEY: "sk-ant-test", APQA_FIREWALL_STATE: join(out, "missing.json") };
     expect(await main(["round", "--tc", "INJ-01-TC01", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(5); // preflight runs before any API call
-    // full haiku round: expected cost exceeds the US$2 cap → refused before anything runs
-    expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(2);
+    // full haiku round (~US$2.21) passes the US$2.5 cost gate, then stops at the firewall preflight
+    expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(5);
+    // with the old US$2 cap the cost gate refuses first
+    expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--max-round-usd", "2", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(2);
   });
-  it("round dry-run and estimate --round print the US$2 cap comparison", async () => {
+  it("round dry-run and estimate --round print the US$2.5 cap comparison", async () => {
     let txt = "";
     expect(await main(["estimate", "--round", "--model", "claude-haiku-5-5"], {}, (x) => { txt += x; })).toBe(0);
     expect(txt).toMatch(/34 L1 TCs × N=10 = 340 runs/);
-    expect(txt).toMatch(/Round cap US\$2/);
+    expect(txt).toMatch(/Round cap US\$2.5: expected 88% of cap — fits/);
     txt = "";
     expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--dry-run"], {}, (x) => { txt += x; })).toBe(0);
     expect(txt).toMatch(/Round estimate/);

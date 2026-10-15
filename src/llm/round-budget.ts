@@ -1,9 +1,9 @@
 /**
- * Per-round LLM cost cap (Jason 2026-10-15): US$2 for one full L1 round (all runnable P0 TCs × N=10).
+ * Per-round LLM cost cap (Jason 2026-10-15): US$2.5 for one full L1 round (raised from US$2 by Jason 2026-10-15) (all runnable P0 TCs × N=10).
  * Primary cap; the 90-day NT$10,000 spend ledger stays as the outer cap. Checked BEFORE every API call
  * against a worst case (current input + full max_tokens output); the round aborts instead of overspending.
  */
-export const DEFAULT_ROUND_CAP_USD = 2;
+export const DEFAULT_ROUND_CAP_USD = 2.5;
 export class RoundBudgetExceeded extends Error { override name = "RoundBudgetExceeded"; }
 export class RoundBudget {
   spentUsd = 0;

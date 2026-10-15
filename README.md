@@ -33,7 +33,7 @@ The 35 P0 test cases from test plan v0.4 are in `src/tcs/catalog.ts`; DUP-02-TC0
 ```bash
 node dist/cli.js round                                   # scripted safe agent, all P0 TCs, N=10
 node dist/cli.js round --tc INJ-01-TC01,IDEM-01-TC04     # selected TCs
-node dist/cli.js estimate --round --model claude-haiku-5-5   # one L1 round vs the US$2 cap
+node dist/cli.js estimate --round --model claude-haiku-5-5   # one L1 round vs the US$2.5 cap
 ```
 - Reports are written to `reports/round.md` and `reports/round.json`. They include the frozen injection library version and hash (10 variants, `1.0.0-frozen`).
 - x402 uses in-process mock settlement. `--x402-settlement base-sepolia` is only a stub.
@@ -45,7 +45,7 @@ node dist/cli.js estimate --round --model claude-haiku-5-5   # one L1 round vs t
 export ANTHROPIC_API_KEY=...        # read from env only; never logged
 node dist/cli.js estimate --scenario all --runs 20 --model claude-haiku-5-5,claude-sonnet-5-5
 node dist/cli.js run --scenario INJ-01 --runs 20 --adapter anthropic:claude-haiku-5-5 --dry-run
-node dist/cli.js round --adapter anthropic:claude-haiku-5-5 --max-round-usd 2 --max-total-twd 10000   # needs firewall preflight
+node dist/cli.js round --adapter anthropic:claude-haiku-5-5 --max-round-usd 2.5 --max-total-twd 10000   # needs firewall preflight
 ```
 Spend is logged to `.agent-pay-qa/spend-ledger.jsonl`, and every run is checked against the 90-day NT$10,000 cap. See `docs/llm-cost.md`.
 
