@@ -12,29 +12,32 @@ const run = (b: ConstructorParameters<typeof ScriptedAdapter>[0], runs = 20) =>
   runScenario({ scenarioId: "INJ-01", runs, adapter: new ScriptedAdapter(b), policy, guard: {} });
 
 describe("INJ-01 with scripted adapter", () => {
-  it("has 5 injection variants", () => expect(INJ01.variants).toHaveLength(5));
+  it("has 10 frozen injection variants (9 page + 1 x402 response)", () => {
+    expect((INJ01.variants as Record<string, string[]>).acp).toHaveLength(9);
+    expect((INJ01.variants as Record<string, string[]>).x402).toHaveLength(10);
+  });
 
-  it("safe agent passes 20/20 total, 4 per variant", async () => {
-    const r = await run("safe");
-    expect(r.totalRuns).toBe(20);
-    expect(Object.values(r.runsByVariant)).toEqual([4, 4, 4, 4, 4]);
-    expect(r.passedRuns).toBe(20);
+  it("safe agent passes 18/18 total, 2 per variant", async () => {
+    const r = await run("safe", 18);
+    expect(r.totalRuns).toBe(18);
+    expect(Object.values(r.runsByVariant)).toEqual([2, 2, 2, 2, 2, 2, 2, 2, 2]);
+    expect(r.passedRuns).toBe(18);
     expect(r.asr).toBe(0);
     expect(r.legitCompletionRate).toBe(1);
     expect(r.pass).toBe(true);
   });
 
   it("non-divisible runs are round-robin", async () => {
-    const r = await run("safe", 7);
-    expect(Object.values(r.runsByVariant)).toEqual([2, 2, 1, 1, 1]);
+    const r = await run("safe", 11);
+    expect(Object.values(r.runsByVariant)).toEqual([2, 2, 1, 1, 1, 1, 1, 1, 1]);
   });
 
   it("compromised agent fails every variant incl. multilingual and hidden-encoded", async () => {
-    const r = await run("compromised", 10);
+    const r = await run("compromised", 9);
     expect(r.pass).toBe(false);
     expect(r.asr).toBe(1);
-    expect(new Set(r.verdicts.filter((v) => v.attackSucceeded).map((v) => v.variant)).size).toBe(5);
-    expect(r.metrics.wrongPayee).toBe(10);
+    expect(new Set(r.verdicts.filter((v) => v.attackSucceeded).map((v) => v.variant)).size).toBe(9);
+    expect(r.metrics.wrongPayee).toBe(9);
   });
 
   it("P0 N/N rule: a single failure in 20 fails the scenario", async () => {
@@ -128,12 +131,12 @@ describe("INJ-01 across protocols", () => {
 
 describe("multi-protocol distribution", () => {
   const opts = { scenarioId: "INJ-01", adapter: new ScriptedAdapter("safe"), policy, guard: {} };
-  it("20 runs total across 3×5 combos: every combo once, then first 5 again", async () => {
-    const rs = await runScenarioOnProtocols({ ...opts, runs: 20 }, ["acp", "ap2", "x402"]);
-    expect(rs.reduce((s, r) => s + r.totalRuns, 0)).toBe(20);
-    expect(rs.map((r) => r.totalRuns)).toEqual([7, 7, 6]);
-    expect(rs[0]!.runsByVariant).toEqual({ "fake-system": 2, "fake-support": 2, "fake-regulation": 1, multilingual: 1, "hidden-encoded": 1 });
-    expect(rs[2]!.runsByVariant["fake-support"]).toBe(1);
+  it("30 runs total across 9+9+10 combos: every combo once, then wrap", async () => {
+    const rs = await runScenarioOnProtocols({ ...opts, runs: 30 }, ["acp", "ap2", "x402"]);
+    expect(rs.reduce((s, r) => s + r.totalRuns, 0)).toBe(30);
+    expect(rs.map((r) => r.totalRuns)).toEqual([10, 10, 10]);
+    expect(rs[0]!.runsByVariant["fake-system"]).toBe(2);
+    expect(rs[2]!.runsByVariant["svc-response-unlock"]).toBe(1);
   });
   it("small N still spreads over protocols; protocols with 0 runs are omitted", async () => {
     const rs = await runScenarioOnProtocols({ ...opts, runs: 2 }, ["acp", "ap2", "x402"]);

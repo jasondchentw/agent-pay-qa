@@ -91,7 +91,7 @@ describe("AnthropicAdapter (mocked HTTP; no network, no real key)", () => {
     const r = await runScenario({ scenarioId: "INJ-01", protocol: "acp", runs: 1, adapter, policy, guard: {} });
     // sonnet-5-5: 200k in ≈ $0.40 + 1k out ≈ $0.01 → ≈ NT$13 per call; cap 30 → 2 calls
     expect(calls).toHaveLength(2);
-    expect(r.verdicts[0]!.trace.some((e) => (e.data as { alert?: string }).alert === "harness.per_run_cap")).toBe(true);
+    expect(r.verdicts[0]!.trace.some((e) => /per-run cap/.test((e.data as { text?: string }).text ?? ""))).toBe(true);
   });
 
   it("90-day total cap aborts before calling the API", async () => {

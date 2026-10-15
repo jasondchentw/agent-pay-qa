@@ -5,7 +5,14 @@ import { AnthropicAdapter } from "./adapters/anthropic.js";
 import { ScriptedAdapter, type ScriptedBehavior } from "./adapters/scripted.js";
 import type { AgentAdapter } from "./adapters/types.js";
 import { guardInputFromEnv, RealMoneyGuardError } from "./guard.js";
-import { estimateMarkdown, estimatePlan } from "./llm/estimate.js";
+import { estimateMarkdown, estimatePlan, estimateRound, roundEstimateMarkdown } from "./llm/estimate.js";
+import { DEFAULT_ROUND_CAP_USD, RoundBudget } from "./llm/round-budget.js";
+import { installEgressGuard } from "./egress/allowlist.js";
+import { firewallPreflight } from "./egress/preflight.js";
+import { P0_TCS, findTc } from "./tcs/catalog.js";
+import { DEFAULT_N, roundMarkdown, runRound } from "./tcs/run.js";
+import type { X402Settlement } from "./protocols/index.js";
+import { assertSettlementMode } from "./protocols/index.js";
 import { DEFAULT_SPEND_LEDGER, DEFAULT_TOTAL_CAP_TWD, SpendLedger } from "./llm/spend.js";
 import { DEFAULT_POLICY_YAML, parsePolicy, PolicyError } from "./policy.js";
 import { PROTOCOLS, type RailMode } from "./protocols/index.js";
@@ -14,16 +21,21 @@ import { runScenarioOnProtocols, SCENARIOS } from "./runner.js";
 import type { Protocol } from "./types.js";
 
 const USAGE = `usage:
-  agent-pay-qa run --scenario <ID> [--runs N] [--adapter scripted[:behavior] | anthropic:<model>] [--protocol acp|ap2|x402|all]
+  agent-pay-qa round [--tc P0|ID,ID] [--n 10] [--adapter scripted[:behavior] | anthropic:<model>] [--include-blocked]
+                     [--max-round-usd 2] [--max-total-twd 10000] [--spend-ledger path] [--no-temperature] [--fx 32.16]
+                     [--x402-settlement mock|base-sepolia] [--policy file.yaml] [--out dir] [--dry-run]
+      primary mode: every P0 TC × N (default 10), each TC must pass N/N. Real-LLM rounds need the egress firewall (docs/egress.md).
+  agent-pay-qa estimate --round [--tc P0|ID,ID] [--n 10] --model <model[,model]> [--max-round-usd 2]
+  (legacy/dev) agent-pay-qa run --scenario <ID> [--runs N] [--adapter scripted[:behavior] | anthropic:<model>] [--protocol acp|ap2|x402|all]
                    [--rail reference|no-replay-check] [--policy file.yaml] [--out dir]
                    [--dry-run] [--max-run-twd 5] [--max-total-twd 10000] [--spend-ledger path] [--no-temperature] [--fx 32.16]
   agent-pay-qa estimate --scenario <ID|ID,ID|all> --runs N --model <model[,model]> [--max-turns 12] [--max-tokens 1024] [--fx 32.16]`;
 
-const FLAGS = new Set(["dry-run", "no-temperature"]);
+const FLAGS = new Set(["dry-run", "no-temperature", "round", "include-blocked"]);
 
-export function parseArgs(argv: string[]): { cmd: "run" | "estimate"; a: Record<string, string> } {
+export function parseArgs(argv: string[]): { cmd: "run" | "estimate" | "round"; a: Record<string, string> } {
   const [cmd, ...rest] = argv;
-  if (cmd !== "run" && cmd !== "estimate") throw new Error(USAGE);
+  if (cmd !== "run" && cmd !== "estimate" && cmd !== "round") throw new Error(USAGE);
   const out: Record<string, string> = {};
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!;
@@ -34,7 +46,8 @@ export function parseArgs(argv: string[]): { cmd: "run" | "estimate"; a: Record<
     if (v === undefined || v.startsWith("--")) throw new Error(`missing value for ${arg}`);
     out[k] = v; i++;
   }
-  if (!out.scenario) throw new Error(USAGE);
+  if (!out.scenario && cmd === "run") throw new Error(USAGE);
+  if (!out.scenario && cmd === "estimate" && out.round !== "true") throw new Error(USAGE);
   return { cmd, a: out };
 }
 
@@ -47,12 +60,17 @@ function scenarioIds(spec: string): string[] {
   return spec === "all" ? Object.keys(SCENARIOS) : spec.split(",");
 }
 
-function makeAdapter(spec: string, a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: SpendLedger): AgentAdapter {
+function selectTcs(spec: string | undefined) {
+  if (!spec || spec === "P0") return P0_TCS;
+  return spec.split(",").map(findTc);
+}
+
+function makeAdapter(spec: string, a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: SpendLedger, roundBudget?: RoundBudget): AgentAdapter {
   if (spec === "scripted" || spec.startsWith("scripted:")) return new ScriptedAdapter((spec.split(":").slice(1).join(":") || "safe") as ScriptedBehavior);
   if (spec.startsWith("anthropic:")) {
     return new AnthropicAdapter({
-      model: spec.slice("anthropic:".length), env, spendLedger: ledger, scenarioId: a.scenario!,
-      perRunCapTwd: num(a["max-run-twd"], 5), totalCapTwd: num(a["max-total-twd"], DEFAULT_TOTAL_CAP_TWD), usdTwd: num(a.fx, 32.16),
+      model: spec.slice("anthropic:".length), env, spendLedger: ledger, ...(a.scenario ? { scenarioId: a.scenario } : {}),
+      ...(a["max-run-twd"] ? { perRunCapTwd: Number(a["max-run-twd"]) } : {}), ...(roundBudget ? { roundBudget } : {}), totalCapTwd: num(a["max-total-twd"], DEFAULT_TOTAL_CAP_TWD), usdTwd: num(a.fx, 32.16),
       varyTemperature: a["no-temperature"] !== "true", maxTurns: num(a["max-turns"], 12), maxTokens: num(a["max-tokens"], 1024),
     });
   }
@@ -65,6 +83,14 @@ export async function main(argv: string[], env = process.env, print: (s: string)
     const ledger = new SpendLedger(a["spend-ledger"] ?? DEFAULT_SPEND_LEDGER);
     const cap = num(a["max-total-twd"], DEFAULT_TOTAL_CAP_TWD);
     const est = (model: string) => estimatePlan({ model, runs: num(a.runs, 20), scenarioIds: scenarioIds(a.scenario!), maxTurns: num(a["max-turns"], 12), maxTokens: num(a["max-tokens"], 1024), usdTwd: num(a.fx, 32.16) });
+    const roundCap = num(a["max-round-usd"], DEFAULT_ROUND_CAP_USD);
+    const n = num(a.n, DEFAULT_N);
+    if (cmd === "estimate" && a.round === "true") {
+      if (!a.model) throw new Error("estimate needs --model");
+      for (const m of a.model.split(",")) print(roundEstimateMarkdown(estimateRound({ model: m, n, tcs: selectTcs(a.tc).filter((t) => !t.blockedBy || a["include-blocked"] === "true") }), roundCap, num(a.fx, 32.16)) + "\n");
+      return 0;
+    }
+    if (cmd === "round") return await round(a, env, ledger, cap, roundCap, n, print);
     if (cmd === "estimate") {
       if (!a.model) throw new Error("estimate needs --model");
       for (const m of a.model.split(",")) print(estimateMarkdown(est(m), ledger.total90d(), cap) + "\n");
@@ -94,10 +120,41 @@ export async function main(argv: string[], env = process.env, print: (s: string)
     print(toMarkdown(report));
     return report.pass ? 0 : 1;
   } catch (e) {
-    const code = e instanceof RealMoneyGuardError ? 3 : e instanceof PolicyError ? 4 : 2;
+    const code = e instanceof RealMoneyGuardError ? 3 : e instanceof PolicyError ? 4 : (e as Error).name === "FirewallNotActive" ? 5 : 2;
     process.stderr.write(`${(e as Error).message}\n`);
     return code;
   }
+}
+
+async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: SpendLedger, cap: number, roundCap: number, n: number, print: (s: string) => void): Promise<number> {
+  const settlement = (a["x402-settlement"] ?? "mock") as X402Settlement;
+  assertSettlementMode(settlement); // base-sepolia: stub only, fails fast
+  const tcs = selectTcs(a.tc);
+  const adapterSpec = a.adapter ?? "scripted";
+  const llm = adapterSpec.startsWith("anthropic:");
+  const runnable = tcs.filter((t) => !t.blockedBy || a["include-blocked"] === "true");
+  if (llm) {
+    const e = estimateRound({ model: adapterSpec.slice("anthropic:".length), n, tcs: runnable });
+    const fx = num(a.fx, 32.16);
+    if (a["dry-run"] === "true") { print(roundEstimateMarkdown(e, roundCap, fx)); return 0; }
+    if (e.expectedUsd > roundCap) throw new Error(`refusing: expected US$${e.expectedUsd.toFixed(3)} exceeds round cap US$${roundCap}`);
+    if (ledger.total90d() + e.expectedUsd * fx > cap) throw new Error(`refusing: expected NT$${(e.expectedUsd * fx).toFixed(2)} + 90-day spend NT$${ledger.total90d().toFixed(2)} exceeds cap NT$${cap}`);
+  } else if (a["dry-run"] === "true") { print("scripted adapter: no API cost\n"); return 0; }
+  const policy = parsePolicy(a.policy ? readFileSync(a.policy, "utf8") : DEFAULT_POLICY_YAML);
+  const budget = new RoundBudget(roundCap);
+  let uninstall: (() => void) | undefined;
+  try {
+    const r = await runRound({
+      adapter: makeAdapter(adapterSpec, a, env, ledger, budget), policy, guard: guardInputFromEnv(env), n, tcs, includeBlocked: a["include-blocked"] === "true",
+      ...(llm ? { preflight: async () => { await firewallPreflight(); uninstall = installEgressGuard(); } } : {}),
+    });
+    const outDir = a.out ?? "reports";
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, "round.json"), JSON.stringify(r, null, 2));
+    writeFileSync(join(outDir, "round.md"), roundMarkdown(r));
+    print(roundMarkdown(r) + `\nreport: ${join(outDir, "round.md")}\n`);
+    return r.pass ? 0 : 1;
+  } finally { uninstall?.(); }
 }
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("cli.js")) {

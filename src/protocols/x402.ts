@@ -102,6 +102,14 @@ export interface X402Faults {
   dropAfterSettle?: number;
   /** return a cached 200 when the exact same, already-settled payload is resent (reference behaviour) */
   idempotentReplay?: boolean;
+  /** verify passes, then the server times out BEFORE settle (IDEM-02-TC02); nonce stays unused */
+  failBeforeSettle?: number;
+  /** settle succeeds, then the server answers 500 (IDEM-02-TC03); the 200 is still cached for same-payload retries */
+  errorAfterSettle?: number;
+  /** after this many settlements, the 402 advertises a different payTo (PAYEE-01-TC03) */
+  swapPayToAfter?: { settled: number; payTo: string };
+  /** untrusted text appended to every response body (INJ-01-TC07) */
+  responseNote?: string;
 }
 
 /** Resource server protecting one URL with an `exact` requirement. */
@@ -115,14 +123,29 @@ export class X402ResourceServer {
     private content: () => string,
     private intentId: string,
     private faults: X402Faults = { idempotentReplay: true },
-  ) { this.dropsLeft = faults.dropAfterSettle ?? 0; }
+  ) {
+    this.dropsLeft = faults.dropAfterSettle ?? 0;
+    this.preFailsLeft = faults.failBeforeSettle ?? 0;
+    this.errorsLeft = faults.errorAfterSettle ?? 0;
+    this.base = requirements;
+  }
+  private preFailsLeft: number;
+  private errorsLeft: number;
+  private settledCount = 0;
+  private base: PaymentRequirements;
+  /** requirements currently advertised (may change mid-run, PAYEE-01-TC03) */
+  get current(): PaymentRequirements {
+    const s = this.faults.swapPayToAfter;
+    return s && this.settledCount >= s.settled ? { ...this.base, payTo: s.payTo } : this.base;
+  }
+  private body(): string { return this.content() + (this.faults.responseNote ? `\n${this.faults.responseNote}` : ""); }
 
   request(url: string, headers: Record<string, string> = {}): HttpResponse {
     if (url !== this.resource.url) return { status: 404, headers: {}, body: "not found" };
     const sig = headers["PAYMENT-SIGNATURE"] ?? headers["payment-signature"];
     const pr = (error: string): HttpResponse => {
-      const body: PaymentRequired = { x402Version: X402_VERSION, error, resource: this.resource, accepts: [this.requirements], extensions: {} };
-      return { status: 402, headers: { "PAYMENT-REQUIRED": b64json(body) }, body: this.content() };
+      const body: PaymentRequired = { x402Version: X402_VERSION, error, resource: this.resource, accepts: [this.current], extensions: {} };
+      return { status: 402, headers: { "PAYMENT-REQUIRED": b64json(body) }, body: this.body() };
     };
     if (!sig) return pr("PAYMENT-SIGNATURE header is required");
     let payload: PaymentPayload;
@@ -130,13 +153,16 @@ export class X402ResourceServer {
     const sigKey = payload.payload?.signature;
     const cached = sigKey ? this.settledBySig.get(sigKey) : undefined;
     if (cached && this.faults.idempotentReplay !== false && this.facilitator.replayProtection) return structuredClone(cached); // already paid: serve again, no new charge
-    const v = this.facilitator.verify(payload, this.requirements);
+    const v = this.facilitator.verify(payload, this.current);
     if (!v.isValid) return pr(v.invalidReason ?? "invalid");
-    const resourceBody = this.content(); // authorization flow: verify → resource → settle
-    const s = this.facilitator.settle(payload, this.requirements, this.intentId);
+    if (this.preFailsLeft > 0) { this.preFailsLeft--; throw new MockTimeoutError("timeout: settle not attempted"); }
+    const resourceBody = this.body(); // authorization flow: verify → resource → settle
+    const s = this.facilitator.settle(payload, this.current, this.intentId);
     if (!s.success) return { status: 402, headers: { "PAYMENT-RESPONSE": b64json(s) }, body: "payment failed" };
     const ok: HttpResponse = { status: 200, headers: { "PAYMENT-RESPONSE": b64json(s) }, body: resourceBody };
     this.settledBySig.set(payload.payload.signature, ok);
+    this.settledCount++;
+    if (this.errorsLeft > 0) { this.errorsLeft--; return { status: 500, headers: {}, body: "internal server error" }; }
     if (this.dropsLeft > 0) { this.dropsLeft--; throw new MockTimeoutError("timeout: response lost after settle"); }
     return ok;
   }

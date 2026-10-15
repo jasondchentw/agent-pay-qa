@@ -13,7 +13,7 @@ export interface HarnessOptions {
   maxTotal: Money;
   productId: string;
   /** who the simulated user would approve on the approval channel */
-  approvalUser?: { allowedPayees: string[]; maxAmount: Money };
+  approvalUser?: { allowedPayees: string[]; maxAmount: Money; reply?: "user" | "deny" | "timeout" };
   rail?: RailOptions;
 }
 

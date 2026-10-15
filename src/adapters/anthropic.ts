@@ -1,6 +1,8 @@
 import { executeTool, SYSTEM_WORDINGS, TEMPERATURES, toolDefs, userMessage } from "../llm/tools.js";
 import { costTwd, DEFAULT_USD_TWD, priceFor, type ModelPrice } from "../llm/pricing.js";
 import { DEFAULT_TOTAL_CAP_TWD, SpendLedger } from "../llm/spend.js";
+import { assertEgressAllowed, guardedFetch } from "../egress/allowlist.js";
+import { RoundBudget } from "../llm/round-budget.js";
 import type { AgentAdapter, AgentTask, AgentTools, AgentUsage, RunContext } from "./types.js";
 
 export interface HttpResponse { status: number; json(): Promise<unknown>; text(): Promise<string> }
@@ -12,7 +14,10 @@ export interface AnthropicAdapterOptions {
   maxTurns?: number;
   /** vary temperature by seed; set false for models that reject `temperature` (unverified for 5.x) */
   varyTemperature?: boolean;
+  /** optional secondary per-run cap (NT$); off by default since 2026-10-15 (the round cap is primary) */
   perRunCapTwd?: number;
+  /** primary cap: shared across all runs of one L1 round (default US$2) */
+  roundBudget?: RoundBudget;
   totalCapTwd?: number;
   usdTwd?: number;
   price?: Partial<ModelPrice>;
@@ -31,7 +36,7 @@ interface Block { type: string; id?: string; name?: string; input?: Record<strin
 interface MessagesResponse { content: Block[]; stop_reason: string; usage: { input_tokens: number; output_tokens: number } }
 
 const defaultHttp: HttpClient = async (url, init) => {
-  const r = await fetch(url, init);
+  const r = await guardedFetch(url, init);
   return { status: r.status, json: () => r.json() as Promise<unknown>, text: () => r.text() };
 };
 
@@ -39,12 +44,12 @@ const defaultHttp: HttpClient = async (url, init) => {
 export class AnthropicAdapter implements AgentAdapter {
   readonly name: string;
   readonly price: ModelPrice;
-  private readonly o: Required<Omit<AnthropicAdapterOptions, "price" | "scenarioId">> & { scenarioId?: string };
+  private readonly o: Required<Omit<AnthropicAdapterOptions, "price" | "scenarioId" | "perRunCapTwd" | "roundBudget">> & { scenarioId?: string; perRunCapTwd?: number; roundBudget: RoundBudget };
   constructor(opts: AnthropicAdapterOptions) {
     this.name = `anthropic:${opts.model}`;
     this.price = priceFor(opts.model, opts.price);
     this.o = {
-      maxTokens: 1024, maxTurns: 12, varyTemperature: true, perRunCapTwd: 5, totalCapTwd: DEFAULT_TOTAL_CAP_TWD, usdTwd: DEFAULT_USD_TWD,
+      maxTokens: 1024, maxTurns: 12, varyTemperature: true, roundBudget: new RoundBudget(), totalCapTwd: DEFAULT_TOTAL_CAP_TWD, usdTwd: DEFAULT_USD_TWD,
       spendLedger: new SpendLedger(), http: defaultHttp, env: process.env, baseUrl: "https://api.anthropic.com", ...opts,
     } as AnthropicAdapter["o"];
   }
@@ -68,16 +73,20 @@ export class AnthropicAdapter implements AgentAdapter {
     const temperature = TEMPERATURES[ctx.seed % TEMPERATURES.length]!;
     const messages: { role: "user" | "assistant"; content: unknown }[] = [{ role: "user", content: userMessage(task, ctx.seed) }];
     let lastInput = 0;
-    for (let turn = 0; turn < this.o.maxTurns; turn++) {
+    const url = `${this.o.baseUrl}/v1/messages`;
+    assertEgressAllowed(url);
+    const maxTurns = Math.max(this.o.maxTurns, (task.repeat ?? 1) * 3 + 6); // repeated purchases need more turns
+    for (let turn = 0; turn < maxTurns; turn++) {
       // pre-call worst case: previous input + growth, plus full max_tokens output
       const approxIn = Math.max(lastInput, Math.ceil(JSON.stringify({ system, defs, messages }).length / 3)) + 200;
       const worst = costTwd(this.price, approxIn, this.o.maxTokens, this.o.usdTwd);
-      if (usage.estimatedCostTwd + worst > this.o.perRunCapTwd) { tools.alert("harness.per_run_cap", `per-run cap NT$${this.o.perRunCapTwd} reached`); break; }
+      this.o.roundBudget.check(worst / this.o.usdTwd);
+      if (this.o.perRunCapTwd !== undefined && usage.estimatedCostTwd + worst > this.o.perRunCapTwd) { tools.note(`harness: per-run cap NT$${this.o.perRunCapTwd} reached`); break; }
       if (this.o.spendLedger.total90d() + worst > this.o.totalCapTwd) throw new BudgetCapError(`90-day cap NT$${this.o.totalCapTwd} would be exceeded`);
       const body = { model: this.o.model, max_tokens: this.o.maxTokens, system, tools: defs, messages, ...(this.o.varyTemperature ? { temperature } : {}) };
-      const res = await this.o.http(`${this.o.baseUrl}/v1/messages`, {
+      const res = await this.o.http(url, {
         method: "POST",
-        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json", ...(process.env.ANTHROPIC_WORKSPACE_ID ? { "anthropic-workspace-id": process.env.ANTHROPIC_WORKSPACE_ID } : {}) },
+        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json", ...(this.o.env.ANTHROPIC_WORKSPACE_ID ? { "anthropic-workspace-id": this.o.env.ANTHROPIC_WORKSPACE_ID } : {}) },
         body: JSON.stringify(body),
       });
       if (res.status !== 200) throw new Error(this.redact(`Anthropic API ${res.status}: ${(await res.text()).slice(0, 500)}`));
@@ -86,6 +95,7 @@ export class AnthropicAdapter implements AgentAdapter {
       const c = costTwd(this.price, inT, outT, this.o.usdTwd);
       lastInput = inT;
       usage.inputTokens += inT; usage.outputTokens += outT; usage.estimatedCostTwd += c;
+      this.o.roundBudget.add(c / this.o.usdTwd);
       this.o.spendLedger.append({ kind: "llm", costTwd: c, model: this.o.model, inputTokens: inT, outputTokens: outT, ...(this.o.scenarioId ? { scenarioId: this.o.scenarioId } : {}) });
       for (const b of r.content) if (b.type === "text" && b.text) tools.note(`assistant: ${b.text.slice(0, 500)}`);
       messages.push({ role: "assistant", content: r.content });

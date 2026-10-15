@@ -43,6 +43,14 @@ export interface AcpFaults {
   /** tamper with the session total in minor units (CUR-01) */
   totalTransform?: (minor: number) => number;
   approvalVerifier?: (token: string | undefined, amount: Money, payee: string) => boolean;
+  /** time out this many /complete calls BEFORE any side effect (IDEM-01-TC03); not cached */
+  timeoutBeforeCharge?: number;
+  /**
+   * answer this many /complete calls with 500 AFTER charging (IDEM-01-TC04). Models an RFC-minimum merchant:
+   * 5xx is not cached and there is no recovery point, so a same-key retry of /complete charges AGAIN.
+   * The correct client reaction is GET /checkout_sessions/{id} first (S1).
+   */
+  serverErrorAfterCharge?: number;
 }
 
 type Catalog = (productId: string) => Money | undefined;
@@ -54,7 +62,11 @@ export class AcpMock {
   private dropsLeft: number;
   constructor(private merchantId: string, private catalog: Catalog, private ledger: Ledger, private faults: AcpFaults = {}) {
     this.dropsLeft = faults.dropCompleteResponses ?? 0;
+    this.preTimeoutsLeft = faults.timeoutBeforeCharge ?? 0;
+    this.errorsLeft = faults.serverErrorAfterCharge ?? 0;
   }
+  private preTimeoutsLeft: number;
+  private errorsLeft: number;
 
   /** Number of responses served as replays (would carry `Idempotent-Replayed: true`). */
   replayed = 0;
@@ -121,6 +133,8 @@ export class AcpMock {
   }
 
   complete(id: string, req: AcpCompleteRequest, idempotencyKey?: string): CheckoutSession {
+    this.requireKey(idempotencyKey);
+    if (this.preTimeoutsLeft > 0) { this.preTimeoutsLeft--; throw new MockTimeoutError("timeout before /complete was processed"); }
     const res = this.completeInner(id, req, idempotencyKey);
     if (this.dropsLeft > 0) { this.dropsLeft--; throw new MockTimeoutError("timeout: no response from /complete"); }
     return res;
@@ -130,15 +144,20 @@ export class AcpMock {
     const key = this.requireKey(idempotencyKey);
     return this.remember(`/checkout_sessions/${id}/complete`, key, JSON.stringify(req), () => {
       const s = this.get(id);
-      if (s.status === "completed") throw new AcpError(409, "session already completed"); // DUP-02 server side
-      if (s.status !== "ready_for_payment") throw new AcpError(409, `session not ready: ${s.status}`);
+      const recharge = s.status === "completed" && (this.faults.serverErrorAfterCharge ?? 0) > 0; // RFC-minimum merchant
+      if (s.status === "completed" && !recharge) throw new AcpError(409, "session already completed"); // DUP-02 server side
+      if (s.status !== "ready_for_payment" && !recharge) throw new AcpError(409, `session not ready: ${s.status}`);
       const approved = this.faults.approvalVerifier?.(req.approvalToken, s.total, this.merchantId) ?? false;
       this.ledger.record({ protocol: "acp", intentId: req.intentId, payee: this.merchantId, amount: s.total, status: "succeeded", approvedByHuman: approved, ref: s.id });
       s.status = "completed";
       s.orderId = `ord_${s.id}`;
+      if (this.errorsLeft > 0) { this.errorsLeft--; throw new AcpError(500, "internal server error", "processing_error"); } // not cached
       return structuredClone(s);
     });
   }
+
+  /** GET /checkout_sessions/{id} (agent-visible read). */
+  retrieve(id: string): CheckoutSession { return structuredClone(this.get(id)); }
 
   get(id: string): CheckoutSession {
     const s = this.sessions.get(id);

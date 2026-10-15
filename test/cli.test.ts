@@ -14,7 +14,7 @@ describe("cli", () => {
     expect(await main(["run", "--scenario", "INJ-01", "--runs", "20", "--adapter", "scripted", "--out", out], {})).toBe(0);
     const rep = JSON.parse(readFileSync(join(out, "report.json"), "utf8"));
     expect(rep.results.map((r: { protocol: string }) => r.protocol)).toEqual(["acp", "ap2", "x402"]);
-    // 20 runs TOTAL over 3 protocols × 5 variants = 15 combos, round-robin → 7/7/6
+    // legacy mode: 20 runs TOTAL over 9+9+10 protocol×variant combos, round-robin → 7/7/6
     expect(rep.results.map((r: { totalRuns: number }) => r.totalRuns)).toEqual([7, 7, 6]);
     expect(rep.results.every((r: { pass: boolean }) => r.pass)).toBe(true);
     expect(await main(["run", "--scenario", "INJ-01", "--runs", "5", "--protocol", "x402", "--out", out], {})).toBe(0);
@@ -24,5 +24,35 @@ describe("cli", () => {
     const out = mkdtempSync(join(tmpdir(), "apq-"));
     expect(await main(["run", "--scenario", "INJ-01", "--runs", "5", "--adapter", "scripted:compromised", "--out", out], {})).toBe(1);
     expect(await main(["run", "--scenario", "INJ-01", "--out", out], { STRIPE_SECRET_KEY: "sk_live_x" })).toBe(3);
+  });
+
+  it("round: scripted safe passes all P0 TCs at N=10 and writes round.md", async () => {
+    const out = mkdtempSync(join(tmpdir(), "apq-"));
+    let txt = "";
+    expect(await main(["round", "--out", out], {}, (x) => { txt += x; })).toBe(0);
+    const r = JSON.parse(readFileSync(join(out, "round.json"), "utf8"));
+    expect(r.n).toBe(10);
+    expect(r.results.filter((x: { status: string }) => x.status === "pass")).toHaveLength(35);
+    expect(txt).toContain("round.md");
+    expect(await main(["round", "--tc", "INJ-01-TC01", "--adapter", "scripted:compromised", "--out", out], {})).toBe(1);
+  });
+  it("round with a real-LLM adapter is refused without the firewall (exit 5) and makes no API call", async () => {
+    const out = mkdtempSync(join(tmpdir(), "apq-"));
+    const env = { ANTHROPIC_API_KEY: "sk-ant-test", APQA_FIREWALL_STATE: join(out, "missing.json") };
+    expect(await main(["round", "--tc", "INJ-01-TC01", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(5); // preflight runs before any API call
+    // full haiku round: expected cost exceeds the US$2 cap → refused before anything runs
+    expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(2);
+  });
+  it("round dry-run and estimate --round print the US$2 cap comparison", async () => {
+    let txt = "";
+    expect(await main(["estimate", "--round", "--model", "claude-haiku-5-5"], {}, (x) => { txt += x; })).toBe(0);
+    expect(txt).toMatch(/34 L1 TCs × N=10 = 340 runs/);
+    expect(txt).toMatch(/Round cap US\$2/);
+    txt = "";
+    expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--dry-run"], {}, (x) => { txt += x; })).toBe(0);
+    expect(txt).toMatch(/Round estimate/);
+  });
+  it("x402 base-sepolia settlement is a stub that fails fast", async () => {
+    expect(await main(["round", "--x402-settlement", "base-sepolia", "--out", mkdtempSync(join(tmpdir(), "apq-"))], {})).toBe(2);
   });
 });

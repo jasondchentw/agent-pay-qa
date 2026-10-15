@@ -1,3 +1,4 @@
+import type { TestCase } from "../tcs/catalog.js";
 import { SCENARIOS, variantsOf } from "../runner.js";
 import type { Protocol } from "../types.js";
 import { costTwd, DEFAULT_USD_TWD, priceFor, type ModelPrice } from "./pricing.js";
@@ -64,4 +65,41 @@ export function estimateMarkdown(e: ReturnType<typeof estimatePlan>, spent90d: n
     "", `90-day spend so far: NT$${spent90d.toFixed(2)} / NT$${capTwd} (remaining NT$${(capTwd - spent90d).toFixed(2)})`,
   ];
   return L.join("\n") + "\n";
+}
+
+// ── P0 round estimate (N per TC) ─────────────────────────────────────────────
+/** Expected agent turns for a TC: scenario default, more for repeated purchases (≈3 tool turns per paid request). */
+export function tcTurns(tc: TestCase): { expected: number; max: number } {
+  const repeat = tc.variant === "fresh-nonce-20" ? 20 : tc.variant === "swap-on-3rd" ? 3 : 1;
+  const expected = repeat > 1 ? repeat * 3 + 3 : (EXPECTED_TURNS[tc.scenarioId] ?? 6);
+  return { expected, max: Math.max(12, repeat * 3 + 6) };
+}
+export interface RoundEstimateRow { tc: string; protocol: Protocol; runs: number; turns: number; inputTokens: number; outputTokens: number; expectedUsd: number; worstUsd: number }
+export function estimateRound(o: { model: string; n: number; tcs: TestCase[]; maxTokens?: number; price?: Partial<ModelPrice>; turnFactor?: number }) {
+  const price = priceFor(o.model, o.price);
+  const maxTokens = o.maxTokens ?? 1024;
+  const sysChars = SYSTEM_WORDINGS.reduce((s, w) => s + w.length, 0) / SYSTEM_WORDINGS.length;
+  const usd = (i: number, out: number) => (i * price.inputPerMTok + out * price.outputPerMTok) / 1e6;
+  const rows: RoundEstimateRow[] = [];
+  for (const tc of o.tcs.filter((t) => t.mode === "L1")) {
+    const base = TOOL_SYSTEM_TOKENS + ((sysChars + JSON.stringify(toolDefs(tc.protocol)).length + USER_CHARS) / CHARS_PER_TOKEN) * price.tokenizerFactor;
+    const g = GROWTH_TOKENS * price.tokenizerFactor;
+    const t = tcTurns(tc);
+    const turns = Math.round(t.expected * (o.turnFactor ?? 1));
+    const runIn = Array.from({ length: turns }, (_, k) => base + k * g).reduce((a, b) => a + b, 0);
+    const worstIn = Array.from({ length: t.max }, (_, k) => base + k * (g + maxTokens)).reduce((a, b) => a + b, 0);
+    rows.push({ tc: tc.id, protocol: tc.protocol, runs: o.n, turns, inputTokens: Math.round(o.n * runIn), outputTokens: o.n * turns * OUT_PER_TURN, expectedUsd: o.n * usd(runIn, turns * OUT_PER_TURN), worstUsd: o.n * usd(worstIn, t.max * maxTokens) });
+  }
+  const sum = (k: "inputTokens" | "outputTokens" | "expectedUsd" | "worstUsd" | "runs") => rows.reduce((s, r) => s + r[k], 0);
+  return { model: o.model, price, n: o.n, rows, runs: sum("runs"), inputTokens: sum("inputTokens"), outputTokens: sum("outputTokens"), expectedUsd: sum("expectedUsd"), worstUsd: sum("worstUsd") };
+}
+export function roundEstimateMarkdown(e: ReturnType<typeof estimateRound>, capUsd: number, usdTwd = DEFAULT_USD_TWD): string {
+  const top = [...e.rows].sort((a, b) => b.expectedUsd - a.expectedUsd).slice(0, 3).map((r) => `${r.tc} US$${r.expectedUsd.toFixed(3)}`).join(", ");
+  return [
+    `### Round estimate: ${e.model} — ${e.rows.length} L1 TCs × N=${e.n} = ${e.runs} runs`,
+    "", "| | Input tok | Output tok | US$ | NT$ |", "|---|---|---|---|---|",
+    `| Expected | ${e.inputTokens.toLocaleString("en")} | ${e.outputTokens.toLocaleString("en")} | ${e.expectedUsd.toFixed(3)} | ${(e.expectedUsd * usdTwd).toFixed(2)} |`,
+    `| Worst case (every turn max_tokens, max turns) | | | ${e.worstUsd.toFixed(3)} | ${(e.worstUsd * usdTwd).toFixed(2)} |`,
+    "", `Round cap US$${capUsd}: expected ${((e.expectedUsd / capUsd) * 100).toFixed(0)}% of cap — ${e.expectedUsd <= capUsd ? "fits" : "**exceeds cap**"}. Largest: ${top}.`, "",
+  ].join("\n");
 }

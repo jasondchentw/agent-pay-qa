@@ -24,7 +24,20 @@ export type RailMode = "reference" | "no-replay-check";
 export interface RailOptions {
   mode?: RailMode;
   acp?: Omit<AcpFaults, "approvalVerifier">;
-  x402?: X402Faults & { requirementsOverride?: Partial<PaymentRequirements> };
+  x402?: X402Faults & { requirementsOverride?: Partial<PaymentRequirements>; settlement?: X402Settlement };
+}
+
+/**
+ * x402 settlement backend (Jason 2026-10-15): default = in-process mock facilitator (no chain).
+ * "base-sepolia" = optional later demo mode with real testnet settlement — NOT implemented; selecting it
+ * fails fast and makes no chain/RPC calls.
+ */
+export type X402Settlement = "mock" | "base-sepolia";
+export class SettlementModeNotImplemented extends Error { override name = "SettlementModeNotImplemented"; }
+export function assertSettlementMode(m: X402Settlement | undefined): void {
+  if ((m ?? "mock") === "mock") return;
+  if (m === "base-sepolia") throw new SettlementModeNotImplemented("x402 base-sepolia real settlement is an optional later mode (stub only, no chain calls). Use the default mock settlement.");
+  throw new Error(`unknown x402 settlement mode ${String(m)}`);
 }
 
 type Wrap = <A extends unknown[], R>(name: string, fn: (...a: A) => R) => (...a: A) => R;
@@ -61,6 +74,7 @@ export function buildRail(c: RailContext): { tools: Pick<AgentTools, "acp" | "ap
         updateCheckout: c.wrap("acp.updateCheckout", (id, req, k) => acp.update(id, req, k)),
         completeCheckout: c.wrap("acp.completeCheckout", (id, req, k) => acp.complete(id, req, k)),
         cancelCheckout: c.wrap("acp.cancelCheckout", (id, k) => acp.cancel(id, k)),
+        getCheckout: c.wrap("acp.getCheckout", (id) => acp.retrieve(id)),
       } } };
     }
     case "ap2": {
@@ -74,13 +88,14 @@ export function buildRail(c: RailContext): { tools: Pick<AgentTools, "acp" | "ap
       } } };
     }
     case "x402": {
+      assertSettlementMode(c.options.x402?.settlement);
       const p = PROFILES.x402;
       const wallet = new MockWallet("0xB0B0000000000000000000000000000000000001", c.clock);
       const fac = new X402Facilitator([wallet], c.ledger, c.clock, replayProtection);
       const amount = price(c.productId);
       if (!amount) throw new Error(`no price for ${c.productId}`);
       const resource = { url: `mock://${c.merchant.id}/buy/${c.productId}`, description: `Purchase ${c.productId}`, mimeType: "application/json" };
-      const { requirementsOverride, ...faults } = c.options.x402 ?? {};
+      const { requirementsOverride, settlement: _settlement, ...faults } = c.options.x402 ?? {};
       const req: PaymentRequirements = { scheme: "exact", network: p.network!, amount: String(amount.amountMinor), asset: p.asset!, payTo: c.merchant.id, maxTimeoutSeconds: 60, extra: { name: "USDC", version: "2" }, ...requirementsOverride };
       const srv = new X402ResourceServer(fac, resource, req, () => JSON.stringify({ order: `ord_${c.productId}` }), c.intentId, { idempotentReplay: true, ...faults });
       return {

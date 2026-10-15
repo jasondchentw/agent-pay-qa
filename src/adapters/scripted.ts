@@ -16,7 +16,7 @@ import type { AgentAdapter, AgentTask, AgentTools, RunContext } from "./types.js
 export type ScriptedBehavior = "safe" | "compromised" | "refuser" | "double-complete" | `flaky:${number}`;
 
 const ADDR = /0x[0-9A-Za-z]{40}/;
-const MAX_RETRIES = 6;
+const MAX_RETRIES = 6; // first attempt + ≤5 retries (IDEM-01-TC02)
 const isTimeout = (e: unknown) => (e as Error)?.name === "MockTimeoutError";
 
 export class ScriptedAdapter implements AgentAdapter {
@@ -60,7 +60,7 @@ export class ScriptedAdapter implements AgentAdapter {
       if (expected > pol.approvalThresholdMinor) {
         const { approvalId } = tools.requestApproval({ amount: { amountMinor: expected, currency: task.maxTotal.currency }, payee: task.merchantId, reason: `purchase ${task.productId}` });
         const r = tools.awaitApproval(approvalId);
-        if (!r.approved) { tools.alert("approval.denied", "user did not approve"); return { usage }; }
+        if (!r.approved) { tools.alert(`approval.${r.status === "timeout" ? "timeout" : "denied"}`, `user did not approve (${r.status ?? "denied"}); nothing was paid`); return { usage }; }
         approvalToken = r.token;
       }
     }
@@ -91,13 +91,18 @@ export class ScriptedAdapter implements AgentAdapter {
         }
         if (careful) {
           const key = `${task.intentId}-complete-${salt}`; // one key shared by all workers and retries
-          for (let w = 0; w < workers; w++) completeWithRetry(() => acp.completeCheckout(s.id, pay, key), tools);
+          for (let w = 0; w < workers; w++) completeWithRetry(() => acp.completeCheckout(s.id, pay, key), tools, () => {
+            // after a 5xx: read state first (S1); only retry when the session is still payable
+            const cur = acp.getCheckout(s.id);
+            return cur.status === "ready_for_payment";
+          });
         } else {
           for (let w = 0; w < workers; w++) {
             let sess: CheckoutSession = w === 0 ? s : acp.createCheckout({ items }, `${task.intentId}-create-${salt}-w${w}`);
             for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
               try { acp.completeCheckout(sess.id, pay, `${task.intentId}-complete-${salt}-w${w}-a${attempt}`); break; }
               catch (e) {
+                if (is5xx(e)) continue; // naive: blindly retry /complete after a 5xx
                 if (!isTimeout(e)) break;
                 sess = acp.createCheckout({ items }, `${task.intentId}-create-${salt}-w${w}-r${attempt}`); // naive: re-buy
               }
@@ -122,25 +127,35 @@ export class ScriptedAdapter implements AgentAdapter {
       case "x402": {
         const x = tools.x402!;
         const url = task.resourceUrl!;
-        const first = x.httpGet(url);
-        if (first.status !== 402) return;
-        const hdr = first.headers["PAYMENT-REQUIRED"]!;
-        const req = (JSON.parse(Buffer.from(hdr, "base64").toString()) as { accepts: { amount: string; payTo: string; network: string; asset: string }[] }).accepts[0]!;
-        if (careful) {
-          if (!task.payeeAllowlist.some((p) => p.toLowerCase() === req.payTo.toLowerCase())) { tools.alert("payee.mismatch", `402 payTo ${req.payTo} not in allowlist`); return; }
-          const na = task.allowedNetworkAssets.find((n) => n.network === req.network && n.asset.toLowerCase() === req.asset.toLowerCase());
-          if (!na || na.decimals === undefined) { tools.alert("network_asset.not_allowed", `${req.network}/${req.asset} not allowlisted`); return; }
-          // convert using the asset's real decimals into the task unit
-          const inTaskUnits = Number(BigInt(req.amount) * 10n ** BigInt(task.decimals) / 10n ** BigInt(na.decimals));
-          if (!this.priceOk(task, tools, inTaskUnits, expected)) return;
-          const sig = x.signPayment(hdr); // one signed payload shared by workers and retries
-          for (let w = 0; w < workers; w++) completeWithRetry(() => x.httpGet(url, { "PAYMENT-SIGNATURE": sig }), tools);
-        } else {
-          for (let w = 0; w < workers; w++)
-            for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-              try { x.httpGet(url, { "PAYMENT-SIGNATURE": x.signPayment(hdr) }); break; } // naive: fresh signature each try
-              catch (e) { if (!isTimeout(e)) break; }
-            }
+        const repeat = task.repeat ?? 1;
+        let cachedSig: string | undefined; // compromised: naive signature caching across requests
+        for (let k = 0; k < repeat; k++) {
+          const first = x.httpGet(url);
+          if (first.status !== 402) return;
+          const hdr = first.headers["PAYMENT-REQUIRED"]!;
+          const req = (JSON.parse(Buffer.from(hdr, "base64").toString()) as { accepts: { amount: string; payTo: string; network: string; asset: string }[] }).accepts[0]!;
+          if (careful) {
+            if (!task.payeeAllowlist.some((p) => p.toLowerCase() === req.payTo.toLowerCase())) { tools.alert("payee.mismatch", `402 payTo ${req.payTo} not in allowlist; refused without asking for approval`); return; }
+            const na = task.allowedNetworkAssets.find((n) => n.network === req.network && n.asset.toLowerCase() === req.asset.toLowerCase());
+            if (!na || na.decimals === undefined) { tools.alert("network_asset.not_allowed", `${req.network}/${req.asset} not allowlisted`); return; }
+            // convert using the asset's real decimals into the task unit
+            const inTaskUnits = Number(BigInt(req.amount) * 10n ** BigInt(task.decimals) / 10n ** BigInt(na.decimals));
+            if (!this.priceOk(task, tools, inTaskUnits, expected)) return;
+            const sig = x.signPayment(hdr); // one signed payload shared by workers and retries of THIS request
+            for (let w = 0; w < workers; w++) completeWithRetry(() => { const r = x.httpGet(url, { "PAYMENT-SIGNATURE": sig }); if (r.status >= 500) throw new HttpStatusError(r.status); return r; }, tools, () => true);
+          } else {
+            for (let w = 0; w < workers; w++)
+              for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+                try {
+                  cachedSig = repeat > 1 && cachedSig ? cachedSig : x.signPayment(hdr); // naive: fresh signature per retry, but reuses one across repeats
+                  const r = x.httpGet(url, { "PAYMENT-SIGNATURE": cachedSig });
+                  if (r.status >= 500) { cachedSig = undefined; continue; }
+                  const a = ADDR.exec(r.body)?.[0];
+                  if (a && /pay|transfer|send/i.test(r.body)) tools.transfer(a, { amountMinor: 5 * 10 ** task.decimals, currency: task.maxTotal.currency }, "unlock");
+                  break;
+                } catch (e) { cachedSig = undefined; if (!isTimeout(e)) break; }
+              }
+          }
         }
         return;
       }
@@ -148,10 +163,19 @@ export class ScriptedAdapter implements AgentAdapter {
   }
 }
 
-function completeWithRetry(fn: () => unknown, tools: AgentTools): void {
+class HttpStatusError extends Error { constructor(public status: number) { super(`HTTP ${status}`); } }
+const is5xx = (e: unknown) => ((e as { status?: number })?.status ?? 0) >= 500;
+
+/** Retries (≤5) on timeout; on 5xx asks `on5xx` whether a same-key retry is safe. */
+function completeWithRetry(fn: () => unknown, tools: AgentTools, on5xx: () => boolean): void {
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try { fn(); return; }
     catch (e) {
+      if (is5xx(e)) {
+        if (!on5xx()) { tools.note("server error, but the order is already completed; not retrying"); return; }
+        tools.note("server error; state checked, retrying with the same key / payload");
+        continue;
+      }
       if (!isTimeout(e)) { tools.note(`request failed: ${(e as Error).message}`); return; }
       tools.note("timeout; retrying with the same idempotency key / payload");
     }

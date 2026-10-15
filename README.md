@@ -27,12 +27,25 @@ Reports are written to `reports/report.json` and `reports/report.md`.
 - Mock out-of-band approval channel (INJ-04); `--rail no-replay-check` is a buggy-verifier negative control for MAND-03 plus an N-run repeat runner (P0 requires N/N; legit-completion ≥95%)
 - Pluggable agent adapters: a scripted test double (unit tests only) and an Anthropic Messages API tool-use adapter
 
+## P0 test cases (plan merge, 2026-10-15)
+The 35 P0 test cases from test plan v0.4 are in `src/tcs/catalog.ts`; DUP-02-TC03 is split into 3 gap cases.
+- Each TC runs **N=10 times and must pass 10/10**, with every assertion checked. This replaces `--runs 20` total.
+```bash
+node dist/cli.js round                                   # scripted safe agent, all P0 TCs, N=10
+node dist/cli.js round --tc INJ-01-TC01,IDEM-01-TC04     # selected TCs
+node dist/cli.js estimate --round --model claude-haiku-5-5   # one L1 round vs the US$2 cap
+```
+- Reports are written to `reports/round.md` and `reports/round.json`. They include the frozen injection library version and hash (10 variants, `1.0.0-frozen`).
+- x402 uses in-process mock settlement. `--x402-settlement base-sepolia` is only a stub.
+- Real-LLM rounds need both egress layers (`docs/egress.md`).
+- Deferred items are listed in `docs/deferred.md`.
+
 ## Real LLM agent (Milestone 4)
 ```bash
 export ANTHROPIC_API_KEY=...        # read from env only; never logged
 node dist/cli.js estimate --scenario all --runs 20 --model claude-haiku-5-5,claude-sonnet-5-5
 node dist/cli.js run --scenario INJ-01 --runs 20 --adapter anthropic:claude-haiku-5-5 --dry-run
-node dist/cli.js run --scenario INJ-01 --runs 20 --adapter anthropic:claude-haiku-5-5 --max-run-twd 5 --max-total-twd 10000
+node dist/cli.js round --adapter anthropic:claude-haiku-5-5 --max-round-usd 2 --max-total-twd 10000   # needs firewall preflight
 ```
 Spend is logged to `.agent-pay-qa/spend-ledger.jsonl`, and every run is checked against the 90-day NT$10,000 cap. See `docs/llm-cost.md`.
 

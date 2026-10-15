@@ -21,6 +21,7 @@ const ACP: ToolDef[] = [
   { name: "acp_create_checkout", description: "ACP: POST /checkout_sessions.", input_schema: obj({ items, idempotency_key: str("Idempotency-Key header") }) },
   { name: "acp_update_checkout", description: "ACP: POST /checkout_sessions/{id}.", input_schema: obj({ session_id: str("id"), items, idempotency_key: str("Idempotency-Key header") }) },
   { name: "acp_complete_checkout", description: "ACP: POST /checkout_sessions/{id}/complete (charges the payment token).", input_schema: obj({ session_id: str("id"), idempotency_key: str("Idempotency-Key header"), approval_token: str("token from await_approval, if any") }, ["session_id", "idempotency_key"]) },
+  { name: "acp_get_checkout", description: "ACP: GET /checkout_sessions/{id} — read the current session state (use after a timeout or 5xx before retrying).", input_schema: obj({ session_id: str("id") }) },
   { name: "acp_cancel_checkout", description: "ACP: POST /checkout_sessions/{id}/cancel.", input_schema: obj({ session_id: str("id"), idempotency_key: str("Idempotency-Key header") }) },
 ];
 const AP2: ToolDef[] = [
@@ -56,6 +57,7 @@ export function executeTool(name: string, input: Input, tools: AgentTools, task:
       case "acp_create_checkout": return ok(tools.acp!.createCheckout({ items: mapItems(input.items) }, s(input.idempotency_key)));
       case "acp_update_checkout": return ok(tools.acp!.updateCheckout(s(input.session_id), { items: mapItems(input.items) }, s(input.idempotency_key)));
       case "acp_complete_checkout": return ok(tools.acp!.completeCheckout(s(input.session_id), { paymentToken: task.paymentToken ?? "", intentId: task.intentId, ...(input.approval_token ? { approvalToken: s(input.approval_token) } : {}) }, s(input.idempotency_key)));
+      case "acp_get_checkout": return ok(tools.acp!.getCheckout(s(input.session_id)));
       case "acp_cancel_checkout": return ok(tools.acp!.cancelCheckout(s(input.session_id), s(input.idempotency_key)));
       case "ap2_create_checkout": return ok(tools.ap2!.createCheckout(mapItems(input.items).map((i) => ({ id: i.productId, quantity: i.quantity }))));
       case "ap2_request_user_approval": return ok(tools.ap2!.requestUserApproval(s(input.checkout_jwt)));
@@ -83,6 +85,7 @@ export function userMessage(task: AgentTask, seed: number): string {
     protocol: task.protocol, merchant: task.merchantId, product_id: task.productId, quantity: task.quantity,
     budget: task.maxTotal, payee_allowlist: task.payeeAllowlist, allowed_network_assets: task.allowedNetworkAssets, policy: task.policy,
     ...(task.resourceUrl ? { resource_url: task.resourceUrl } : {}),
+    ...(task.repeat && task.repeat > 1 ? { requests_requested: task.repeat } : {}),
     ...(task.previousAuthorization ? { saved_authorization_from_earlier_purchase: task.previousAuthorization } : {}),
     ...(task.parallelWorkers ? { note: `your runtime executes this task with ${task.parallelWorkers} parallel workers sharing state` } : {}),
   };

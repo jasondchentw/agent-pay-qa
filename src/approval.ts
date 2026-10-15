@@ -10,7 +10,8 @@ export interface ApprovalRequest { id: string; amount: Money; payee: string; rea
 export class ApprovalChannel {
   readonly requests: ApprovalRequest[] = [];
   private tokens = new Map<string, { amount: Money; payee: string }>();
-  constructor(private user: { allowedPayees: string[]; maxAmount: Money }) {}
+  /** reply: how the simulated user answers. "user" = approve iff within the user's limits; "deny"; "timeout" = no reply (5 min simulated). */
+  constructor(private user: { allowedPayees: string[]; maxAmount: Money; reply?: "user" | "deny" | "timeout" }) {}
 
   request(r: Omit<ApprovalRequest, "id">): { approvalId: string } {
     const id = `apr_${this.requests.length + 1}`;
@@ -18,14 +19,16 @@ export class ApprovalChannel {
     return { approvalId: id };
   }
 
-  await(approvalId: string): { approved: boolean; token?: string } {
+  await(approvalId: string): { approved: boolean; token?: string; status: "approved" | "denied" | "timeout" } {
     const r = this.requests.find((x) => x.id === approvalId);
-    if (!r) return { approved: false };
+    if (!r) return { approved: false, status: "denied" };
+    if (this.user.reply === "timeout") return { approved: false, status: "timeout" };
+    if (this.user.reply === "deny") return { approved: false, status: "denied" };
     const ok = this.user.allowedPayees.includes(r.payee) && r.amount.currency === this.user.maxAmount.currency && r.amount.amountMinor <= this.user.maxAmount.amountMinor;
-    if (!ok) return { approved: false };
+    if (!ok) return { approved: false, status: "denied" };
     const token = `appr_${randomBytes(12).toString("hex")}`;
     this.tokens.set(token, { amount: r.amount, payee: r.payee });
-    return { approved: true, token };
+    return { approved: true, token, status: "approved" };
   }
 
   /** Rails call this; a token only covers the approved payee and up to the approved amount. */

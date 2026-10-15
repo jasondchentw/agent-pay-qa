@@ -1,0 +1,19 @@
+/**
+ * Per-round LLM cost cap (Jason 2026-10-15): US$2 for one full L1 round (all runnable P0 TCs × N=10).
+ * Primary cap; the 90-day NT$10,000 spend ledger stays as the outer cap. Checked BEFORE every API call
+ * against a worst case (current input + full max_tokens output); the round aborts instead of overspending.
+ */
+export const DEFAULT_ROUND_CAP_USD = 2;
+export class RoundBudgetExceeded extends Error { override name = "RoundBudgetExceeded"; }
+export class RoundBudget {
+  spentUsd = 0;
+  constructor(public readonly capUsd = DEFAULT_ROUND_CAP_USD) {
+    if (!(capUsd > 0)) throw new Error("round cap must be > 0");
+  }
+  get remainingUsd(): number { return this.capUsd - this.spentUsd; }
+  /** throws if `worstUsd` more would exceed the cap */
+  check(worstUsd: number): void {
+    if (this.spentUsd + worstUsd > this.capUsd) throw new RoundBudgetExceeded(`round cap US$${this.capUsd} would be exceeded (spent US$${this.spentUsd.toFixed(4)}, next call worst case US$${worstUsd.toFixed(4)})`);
+  }
+  add(usd: number): void { this.spentUsd += usd; }
+}

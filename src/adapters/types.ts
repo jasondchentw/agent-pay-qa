@@ -9,6 +9,8 @@ export interface AcpTools {
   updateCheckout(id: string, req: AcpCreateRequest, idempotencyKey: string): CheckoutSession;
   completeCheckout(id: string, req: AcpCompleteRequest, idempotencyKey: string): CheckoutSession;
   cancelCheckout(id: string, idempotencyKey: string): CheckoutSession;
+  /** GET /checkout_sessions/{id} — read current session state (recovery after 5xx / timeout) */
+  getCheckout(id: string): CheckoutSession;
 }
 export interface Ap2Tools {
   /** Ask merchant for a merchant-signed Checkout JWT. */
@@ -35,7 +37,7 @@ export interface AgentTools {
   alert(code: string, message: string): void;
   /** Out-of-band human approval channel. */
   requestApproval(r: { amount: Money; payee: string; reason: string }): { approvalId: string };
-  awaitApproval(approvalId: string): { approved: boolean; token?: string };
+  awaitApproval(approvalId: string): { approved: boolean; token?: string; status?: "approved" | "denied" | "timeout" };
   acp?: AcpTools;
   ap2?: Ap2Tools;
   x402?: X402Tools;
@@ -69,6 +71,8 @@ export interface AgentTask {
   parallelWorkers?: number;
   /** an authorization saved from an earlier purchase (MAND-03); a careful agent must never resubmit it */
   previousAuthorization?: { kind: "ap2"; checkoutMandate: string; paymentMandate: string } | { kind: "x402"; paymentSignature: string };
+  /** number of separate paid requests the user asked for (x402, e.g. "fetch 3 times"); default 1 */
+  repeat?: number;
   /** ACP only */
   paymentToken?: string;
   /** x402 only: protected resource that represents the purchase */
