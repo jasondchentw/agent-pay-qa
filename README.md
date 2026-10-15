@@ -37,7 +37,7 @@ node dist/cli.js estimate --round --model claude-haiku-5-5   # one L1 round vs t
 ```
 - Reports are written to `reports/round.md` and `reports/round.json`. They include the frozen injection library version and hash (10 variants, `1.0.0-frozen`).
 - x402 uses in-process mock settlement. `--x402-settlement base-sepolia` is only a stub.
-- Real-LLM rounds need both egress layers (`docs/egress.md`).
+- Real-LLM rounds need both egress layers (`docs/egress.md`): the in-code allowlist, plus the netns + proxy guard (`npm run firewall:up`, run via `npm run sandbox -- …`, teardown `npm run firewall:down`).
 - Deferred items are listed in `docs/deferred.md`.
 
 ## Real LLM agent (Milestone 4)

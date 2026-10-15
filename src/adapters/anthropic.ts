@@ -2,6 +2,8 @@ import { executeTool, SYSTEM_WORDINGS, TEMPERATURES, toolDefs, userMessage } fro
 import { costTwd, DEFAULT_USD_TWD, priceFor, type ModelPrice } from "../llm/pricing.js";
 import { DEFAULT_TOTAL_CAP_TWD, SpendLedger } from "../llm/spend.js";
 import { assertEgressAllowed, guardedFetch } from "../egress/allowlist.js";
+import { proxiedHttpClient } from "../egress/tunnel.js";
+import { DEFAULT_SOCKET } from "../egress/proxy.js";
 import { RoundBudget } from "../llm/round-budget.js";
 import type { AgentAdapter, AgentTask, AgentTools, AgentUsage, RunContext } from "./types.js";
 
@@ -50,8 +52,10 @@ export class AnthropicAdapter implements AgentAdapter {
     this.price = priceFor(opts.model, opts.price);
     this.o = {
       maxTokens: 1024, maxTurns: 12, varyTemperature: true, roundBudget: new RoundBudget(), totalCapTwd: DEFAULT_TOTAL_CAP_TWD, usdTwd: DEFAULT_USD_TWD,
-      spendLedger: new SpendLedger(), http: defaultHttp, env: process.env, baseUrl: "https://api.anthropic.com", ...opts,
+      spendLedger: new SpendLedger(), env: process.env, baseUrl: "https://api.anthropic.com", ...opts,
     } as AnthropicAdapter["o"];
+    // inside the netns sandbox the only route out is the egress proxy's unix socket
+    if (!opts.http) this.o.http = this.o.env.APQA_SANDBOX === "1" ? proxiedHttpClient(this.o.env.APQA_EGRESS_SOCKET ?? DEFAULT_SOCKET) : defaultHttp;
   }
 
   private key(): string {

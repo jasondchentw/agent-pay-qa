@@ -1,39 +1,59 @@
 # Egress control (Jason 2026-10-15: both layers)
 
-**Layer 1: in-code allowlist** (`src/egress/allowlist.ts`)
-- Allows only `https://api.anthropic.com:443`. base-sepolia is not allowed until the chain mode exists.
-- The Anthropic adapter uses `guardedFetch`, which checks the host and refuses redirects.
-- L1 rounds also install a process-wide guard on `fetch` and `http(s).request/get`, so a stray library call is blocked before any socket opens.
+**Layer 2 is Leonard's network-namespace + proxy guard** (Jason, 2026-10-15). It was ported from `/workspace/agent-pay-harness` @ `7270b48` (`packages/guard`, `scripts/egress-proxy.mjs`, `sandbox.sh`, `firewall-up/down.sh`). It replaces the earlier nftables plan, which has been removed.
 
-**Layer 2: container/host firewall** (`scripts/firewall/`)
-- `agent-pay-qa.nft` adds one nftables table, `inet agent_pay_qa`. It filters only:
-  - processes of the unix user `apqa` (host mode), or
-  - the docker bridge `br-apqa` (container mode).
-- Those may reach loopback, DNS to the system resolvers, and TCP 443 to Anthropic's published inbound ranges `160.79.104.0/23` and `2607:6bc0::/48` (https://docs.anthropic.com/en/api/ip-addresses, checked 2026-10-15). Everything else is dropped and logged.
-- `apply.sh [host|docker]` does the following, as root:
-  1. checks the rules with `nft -c`,
-  2. loads the table,
-  3. creates the `apqa` user or the `apqa` docker network if missing,
-  4. writes `/run/agent-pay-qa/firewall.json`, including the ruleset sha256.
-- `rollback.sh` removes the table and the state file. `status.sh` is read-only.
+## Layer 1: in-code allowlist (`src/egress/allowlist.ts`, unchanged)
+- Only `https://api.anthropic.com:443` is allowed. base-sepolia is not, until the chain mode exists.
+- The adapter checks every URL before it sends anything.
+- L1 rounds also wrap `fetch` and `http(s).request/get` for the whole process.
 
-**Preflight** (`src/egress/preflight.ts`). An L1 round with a real LLM refuses to start (exit code 5) unless all of these hold:
-1. The state file exists, `applied=true`, its hosts equal the in-code allowlist, and its ruleset hash matches the checked-in `.nft` file (no drift).
-2. The process is inside the filtered scope: uid equals `apqa` in host mode, or it runs inside the apqa container (`/.dockerenv` and `APQA_IN_CONTAINER=1`).
-3. A negative probe fails: a TCP connect to `1.1.1.1:443`, which is not on the allowlist.
+## Layer 2: netns + proxy guard
+| Piece | File | What it does |
+|---|---|---|
+| Sandbox | `scripts/sandbox.sh` (`npm run sandbox -- <cmd>`) | Runs `<cmd>` under `unshare --user --map-root-user --net`: an unprivileged user and network namespace that has **only loopback**, with `APQA_SANDBOX=1`. The namespace disappears when the command exits. |
+| Proxy | `src/egress/proxy.ts`, started via `dist/egress/proxy-main.js` | Runs on the normal network, outside the sandbox. It listens **only on a unix socket** (`/tmp/agent-pay-qa-egress.sock`) and opens no TCP port. It accepts `CONNECT api.anthropic.com:443` and answers everything else with 403. Every decision is logged to `.agent-pay-qa/egress-proxy.log`. |
+| Client | `src/egress/tunnel.ts` | Inside the sandbox the Anthropic adapter uses `proxiedHttpClient`: in-code allowlist check, then the CONNECT tunnel through the socket, then TLS to the real host. This adds no new npm dependency (B used `undici`). |
+| Up | `npm run firewall:up` | Starts the proxy and writes `.agent-pay-qa/egress-guard.state.json`. |
+| Down | `npm run firewall:down` | Teardown, described below. |
+| Live check | `npm run egress:check` | Makes real network connections, so it needs approval. Inside the sandbox, direct connections must fail, the proxy must deny example.com and port 80, and it must allow api.anthropic.com:443. It sends CONNECT only: no HTTP request and no API call. |
 
-Scripted (non-LLM) runs are not affected.
+Differences from B:
+- The allowlist is `api.anthropic.com` only. B also allowed two base-sepolia RPC hosts.
+- A different socket and state path, so it does not collide with B's guard.
+- The preflight is stricter (below).
 
-**Status on the box: NOT applied** (Jason: do not apply yet). L1 is therefore refused on the box today.
+## L1 preflight (`src/egress/preflight.ts`)
+A real-LLM `round` refuses to start (exit code 5) unless all of these hold:
+1. The state file exists, with `applied=true`, `method=netns-proxy`, hosts equal to the in-code allowlist, and ports `[443]`.
+2. `APQA_SANDBOX=1`, **and** `os.networkInterfaces()` shows nothing but `lo`. The real namespace is checked, not just the environment flag.
+3. The proxy socket exists.
+4. A direct TCP probe to `1.1.1.1:443` fails.
 
-## What applying needs
-1. Jason's approval of a machine-level change: one nftables table, one system user, or one docker network.
-2. Root (`sudo`) on the target machine, plus `nftables` installed (`apt-get install nftables`). Host mode also needs `useradd`; docker mode needs Docker.
-3. The kernel must allow nftables in that environment. Many sandboxes and containers lack `CAP_NET_ADMIN`; if so, apply on the host, or use docker mode on a host where Docker works.
-4. Run L1 as the filtered identity:
-   - host mode: `sudo -u apqa env ANTHROPIC_API_KEY=… node dist/cli.js round --adapter anthropic:…`
-     - The repo and `.agent-pay-qa/` must be readable and writable by `apqa`.
-     - The key is passed through the environment and is never written to disk.
-   - docker mode: `docker run --network apqa -e APQA_IN_CONTAINER=1 …`.
-5. Re-run `apply.sh` whenever `agent-pay-qa.nft` changes. Otherwise the preflight reports drift.
-6. Anthropic's IP ranges can change. Re-check the docs page before applying.
+Scripted (non-LLM) runs are not affected. Example:
+`npm run firewall:up && npm run sandbox -- node dist/cli.js round --adapter anthropic:<model>`
+
+**Status on the box: NOT brought up** (Jason: do not bring it up yet). L1 is therefore refused today. Tests use only mocks: a temporary unix socket with a fake upstream, a dummy process for the teardown test, and injected checks.
+
+## What bringing it up needs
+- **No root, no sudo, no packages to install, no system network changes.** It needs:
+  - `unshare` (util-linux; 2.41.5 on the box) and `ip` (iproute2; present);
+  - Node 20 (present);
+  - a built repo (`npm run build`).
+- The kernel must allow **unprivileged user namespaces**. On the box `user.max_user_namespaces` is 63991, and there is no AppArmor userns restriction file. That looks fine, but it was not tried: I did not create a namespace.
+- The proxy itself makes outbound connections from the box's normal network to api.anthropic.com:443.
+- Then run `npm run egress:check` once, with approval, before the first L1 round.
+
+## Teardown fully reverts
+`npm run firewall:down`:
+- stops the proxy (SIGTERM, then SIGKILL after 5 s);
+- deletes the pid file, the socket and the state file.
+
+There is nothing else to revert:
+- No system setting is changed at any point.
+- Each sandbox namespace ends with its command.
+- Only the audit logs `.agent-pay-qa/egress-proxy.log` and `.out` remain (git-ignored). Delete them by hand if wanted.
+
+Running it again when nothing is up is safe. A test checks the kill, the file removal, and that only the log remains.
+
+## Note: Leonard's own guard is already running on the box
+`agent-pay-harness` has its own proxy running on the box (pid in `runs/egress-proxy.pid`, socket `/tmp/agent-pay-harness-egress.sock`, up since 2026-10-14 21:24). Its state file says `applied: true`. I did not touch it. Its teardown is `npm run firewall:down` in that repo.

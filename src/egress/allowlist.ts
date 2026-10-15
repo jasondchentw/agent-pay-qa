@@ -4,7 +4,7 @@ import https from "node:https";
 /**
  * Egress layer 1 of 2 (Jason 2026-10-15): in-code allowlist. Every outbound request made by this
  * process must go to an allowlisted https host. Layer 2 is the container/host firewall
- * (scripts/firewall/, checked by src/egress/preflight.ts). Mock rails never touch the network.
+ * netns + proxy guard (scripts/sandbox.sh, src/egress/proxy.ts; checked by src/egress/preflight.ts). Mock rails never touch the network.
  * base-sepolia RPC is intentionally NOT listed: real settlement is a later optional mode.
  */
 export const EGRESS_ALLOWLIST: readonly { host: string; port: number }[] = [{ host: "api.anthropic.com", port: 443 }];

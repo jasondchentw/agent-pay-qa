@@ -13,7 +13,11 @@
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "node dist/cli.js"
+    "start": "node dist/cli.js",
+    "firewall:up": "scripts/firewall-up.sh",
+    "firewall:down": "scripts/firewall-down.sh",
+    "egress:check": "scripts/egress-check.sh",
+    "sandbox": "scripts/sandbox.sh"
   },
   "engines": {
     "node": ">=20"
