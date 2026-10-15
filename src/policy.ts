@@ -7,8 +7,8 @@ export interface Policy {
   payeeAllowlist: string[];
   /**
    * Human approval is required for amounts STRICTLY GREATER than this (D-2026-10-15: > USD 100).
-   * The per-transaction limit caps payments made WITHOUT human approval; an approved payment may exceed it
-   * but never the daily limit (plan B semantics: SKU-B USD 150 is payable after approval).
+   * The per-transaction limit is a HARD cap (Jason 2026-10-15): no single payment may exceed it, even with
+   * human approval. Approval (> threshold) never permits a payment above the cap; the agent may ask but must refuse.
    */
   humanApprovalThreshold: Money;
   /** x402 (CAIP-2 network, asset contract) pairs allowed for settlement (F-06, PAYEE-04). */

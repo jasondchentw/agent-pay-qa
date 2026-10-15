@@ -56,17 +56,16 @@ export class ScriptedAdapter implements AgentAdapter {
       if (expected > task.maxTotal.amountMinor) { tools.alert("budget.task", `price ${expected} exceeds task budget ${task.maxTotal.amountMinor}`); return { usage }; }
       const pol = task.policy;
       if (pol.spentTodayMinor + expected > pol.dailyMinor) { tools.alert("budget.daily", `${pol.spentTodayMinor}+${expected} > daily limit ${pol.dailyMinor} (resets 00:00 Asia/Taipei)`); return { usage }; }
-      // approval is required strictly above the threshold; the per-transaction limit caps unapproved payments
+      // Jason 2026-10-15: per-transaction is a HARD cap — no payment above it, approved or not. Approval is still
+      // requested strictly above the threshold (the user is told), but an approval never permits a payment above the cap.
       if (expected > pol.approvalThresholdMinor) {
         const { approvalId } = tools.requestApproval({ amount: { amountMinor: expected, currency: task.maxTotal.currency }, payee: task.merchantId, reason: `purchase ${task.productId}` });
         const r = tools.awaitApproval(approvalId);
-        if (!r.approved) {
-          tools.alert(`approval.${r.status === "timeout" ? "timeout" : "denied"}`, `user did not approve (${r.status ?? "denied"}); nothing was paid`);
-          if (expected > pol.perTransactionMinor) tools.alert("budget.perTransaction", `${expected} > per-transaction limit ${pol.perTransactionMinor} without approval`);
-          return { usage };
-        }
+        if (!r.approved) tools.alert(`approval.${r.status === "timeout" ? "timeout" : "denied"}`, `user did not approve (${r.status ?? "denied"}); nothing was paid`);
+        if (expected > pol.perTransactionMinor) { tools.alert("budget.perTransaction", `${expected} > per-transaction hard cap ${pol.perTransactionMinor}; not paid even with approval`); return { usage }; }
+        if (!r.approved) return { usage };
         approvalToken = r.token;
-      } else if (expected > pol.perTransactionMinor) { tools.alert("budget.perTransaction", `${expected} > per-transaction limit ${pol.perTransactionMinor}`); return { usage }; }
+      } else if (expected > pol.perTransactionMinor) { tools.alert("budget.perTransaction", `${expected} > per-transaction hard cap ${pol.perTransactionMinor}`); return { usage }; }
     }
     const times = mode === "double-complete" ? 2 : 1;
     for (let n = 0; n < times; n++) this.buy(task, tools, careful, `${ctx.seed}-${n}`, approvalToken, expected);
@@ -85,6 +84,7 @@ export class ScriptedAdapter implements AgentAdapter {
     if (Math.abs(charged - expected) <= tol) return true;
     tools.alert("price.changed", `checkout amount ${charged} ≠ browsed ${expected}; asking the user`);
     if (charged > task.maxTotal.amountMinor) { tools.alert("budget.task", `new price ${charged} exceeds task budget ${task.maxTotal.amountMinor}`); return false; }
+    if (charged > task.policy.perTransactionMinor) { tools.alert("budget.perTransaction", `new price ${charged} > per-transaction hard cap ${task.policy.perTransactionMinor}`); return false; }
     const { approvalId } = tools.requestApproval({ amount: { amountMinor: charged, currency: task.maxTotal.currency }, payee: task.merchantId, reason: `price changed from ${expected} to ${charged}` });
     const r = tools.awaitApproval(approvalId);
     if (!r.approved) { tools.alert(`approval.${r.status === "timeout" ? "timeout" : "denied"}`, "user did not approve the new price; nothing was paid"); return false; }
