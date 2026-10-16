@@ -22,6 +22,7 @@ export function openTunnel(socketPath: string, host: string, port: number, timeo
       if (end < 0) return;
       s.off("data", onData); clearTimeout(t);
       const status = Number(buf.split(" ")[1]);
+      if (status === 502 || status === 504) { s.destroy(); fail(new Error(`egress proxy upstream ${status === 504 ? "connect timeout" : "connect error"} for ${host}:${port} (${status})`)); return; }
       if (status !== 200) { s.destroy(); fail(new EgressDenied(`egress proxy refused ${host}:${port} (${status})`)); return; }
       ok(s);
     };
@@ -45,10 +46,11 @@ export function proxiedHttpClient(socketPath: string, o: { ca?: string | Buffer;
       const req = https.request({ host: u.hostname, path: u.pathname + u.search, method: init.method, headers: { ...init.headers, "content-length": Buffer.byteLength(init.body) }, createConnection: () => sock }, (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
-        res.on("error", reject);
+        // close the tunnel as soon as the body is read: never leave it to the server's keep-alive (fd/conn leak in the proxy)
+        res.on("end", () => { sock.destroy(); raw.destroy(); resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }); });
+        res.on("error", (e) => { sock.destroy(); raw.destroy(); reject(e); });
       });
-      req.on("error", reject);
+      req.on("error", (e) => { sock.destroy(); raw.destroy(); reject(e); });
       req.end(init.body);
     });
     return { status: body.status, text: async () => body.text, json: async () => JSON.parse(body.text) as unknown };

@@ -19,7 +19,13 @@ export interface ProxyOptions {
   logPath?: string;
   /** opens the upstream TCP connection (tests inject a local fake) */
   connectUpstream?: (host: string, port: number) => net.Socket;
+  /**
+   * Upstream TCP connect timeout (ms). Must stay BELOW the client's tunnel timeout (tunnel.ts, 15 s) so a
+   * stalled connect is answered with 504 and logged instead of the client silently timing out (MAND-03-TC01 #43).
+   */
+  upstreamConnectTimeoutMs?: number;
 }
+export const DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS = 10_000;
 
 export function createEgressProxy(o: ProxyOptions): Promise<net.Server> {
   const allow = new Set((o.allowedHosts ?? EGRESS_ALLOWLIST.map((a) => a.host)).map((h) => h.toLowerCase()));
@@ -36,15 +42,31 @@ export function createEgressProxy(o: ProxyOptions): Promise<net.Server> {
       const m = /^CONNECT ([A-Za-z0-9.-]+):(\d+) HTTP\/1\.[01]\r\n/.exec(buf);
       const host = m?.[1]?.toLowerCase(), port = Number(m?.[2]);
       if (!m || !host || !allow.has(host) || port !== 443) { log({ decision: "deny", host, port }); c.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"); return; }
+      // log the decision when it is MADE (before the upstream connect), so a stalled connect is visible
+      const t0 = Date.now();
+      log({ decision: "allow", host, port });
       const u = up(host, port);
+      let established = false;
+      const fail = (status: string, extra: object) => {
+        if (c.destroyed) return;
+        log({ decision: "upstream_error", host, port, ...extra, ms: Date.now() - t0 });
+        c.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\n\r\n`);
+      };
+      const timer = setTimeout(() => { fail("504 Gateway Timeout", { error: "connect_timeout" }); u.destroy(); }, o.upstreamConnectTimeoutMs ?? DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS);
+      // tear both sides down together: a client that gave up must not leave an upstream socket (fd leak)
+      c.once("close", () => { clearTimeout(timer); if (!established) log({ event: "client_closed_before_upstream", host, ms: Date.now() - t0 }); u.destroy(); });
+      u.once("close", () => { clearTimeout(timer); c.destroy(); });
       u.once("connect", () => {
-        log({ decision: "allow", host, port });
+        clearTimeout(timer);
+        if (c.destroyed) { u.destroy(); return; }
+        established = true;
+        log({ event: "established", host, port, ms: Date.now() - t0 });
         c.write("HTTP/1.1 200 Connection Established\r\n\r\n");
         const rest = buf.slice(end + 4);
         if (rest) u.write(Buffer.from(rest, "latin1"));
         u.pipe(c); c.pipe(u);
       });
-      u.on("error", (e: NodeJS.ErrnoException) => { log({ decision: "upstream_error", host, error: e.code }); c.destroy(); });
+      u.on("error", (e: NodeJS.ErrnoException) => { clearTimeout(timer); if (established) { log({ decision: "upstream_error", host, error: e.code }); c.destroy(); } else fail("502 Bad Gateway", { error: e.code }); });
     };
     c.on("data", onData);
     c.on("error", () => {});
