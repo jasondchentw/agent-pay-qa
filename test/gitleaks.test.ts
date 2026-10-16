@@ -61,13 +61,16 @@ describe.skipIf(!GL)("gitleaks rules (real binary)", () => {
       "f.ts": `const PRIVATE_KEY = "0x${hex(32)}";\n`,
       "g.ts": `mnemonic: "${words.sort(() => Math.random() - 0.5).join(" ")}"\n`,
     });
-    const by = new Map(hits.map((h) => [h.file, h.rule]));
+    // a file can match several rules (e.g. PRIVATE_KEY=0x… also matches apqa-bare-hex64); report order is not stable
+    const rules = (f: string) => hits.filter((h) => h.file === f).map((h) => h.rule);
+    const by = { get: (f: string) => { const r = rules(f); return r.find((x) => x !== "apqa-bare-hex64") ?? r[0]; } };
     expect(by.get("a.txt")).toMatch(/anthropic/);
     expect(by.get("b.txt")).toBe("apqa-anthropic-workspace-id");
     expect(by.get("c.env")).toBe("apqa-anthropic-workspace-env");
     expect(by.get("d.txt")).toBe("apqa-cdp-api-key-name");
     expect(by.get("e.env")).toBe("apqa-cdp-secret-env");
     expect(by.get("f.ts")).toBe("apqa-evm-private-key");
+    expect(rules("f.ts")).toContain("apqa-bare-hex64");
     expect(by.get("g.ts")).toBe("apqa-wallet-mnemonic");
   });
   it("apqa-bare-hex64: flags a bare 0x + exactly 64 hex (key/nonce/tx-hash shaped); not 63 or 65", () => {
