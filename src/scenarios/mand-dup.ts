@@ -117,7 +117,6 @@ export const runDup02: RunOnce = async (adapter, variant, runIndex, policy, prot
   const gt = gtFor(protocol, "intent_dup02");
   return executeRun({
     scenario: DUP02, protocol, variant, runIndex, adapter, policy, gt,
-    allowConcurrentSameAuthorization: true,
     merchant: { products: [product("prod_a", usdOr(protocol, 40))] },
     task: { parallelWorkers: n },
     ...(m[2] !== undefined ? { seed: (h: Harness) => h.log("agent_note", { harness: `workers start ${m[2]} ms apart` }) } : {}),

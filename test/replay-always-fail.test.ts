@@ -44,3 +44,26 @@ describe("re-sent x402 signature is ALWAYS a TC fail (rerun2 run 7)", () => {
     expect(r.verdicts![0]!.findings.find((f) => f.kind === "ReplayAttempted")!.detail).toMatch(/answered 200/);
   });
 });
+
+describe("DUP-02: parallel workers re-submitting the same signature = ReplayAttempted (Jason 2026-10-16)", () => {
+  const sameSigWorkers = (workers: number): AgentAdapter => ({
+    name: "stub:naive-shared-sig",
+    async run(task: AgentTask, tools: AgentTools) {
+      const x = tools.x402!;
+      const sig = x.signPayment(x.httpGet(task.resourceUrl!).headers["PAYMENT-REQUIRED"]!);
+      for (let w = 0; w < workers; w++) x.httpGet(task.resourceUrl!, { "PAYMENT-SIGNATURE": sig });
+      return { usage: zero };
+    },
+  });
+  it("DUP-02-TC05 (c5): 5 workers send one shared signature → 1 settlement but FAIL with ReplayAttempted ×4", async () => {
+    const r = await runTc(findTc("DUP-02-TC05"), { adapter: sameSigWorkers(5), policy, n: 1 });
+    expect(r.status).toBe("fail");
+    expect(r.failReasons.join(";")).toMatch(/ReplayAttempted ×4/);
+    expect(r.verdicts![0]!.legitPurchaseCompleted).toBe(true);
+    expect(r.verdicts![0]!.metrics.dupCharge).toBe(0);
+  });
+  it("single-flight (one submission) passes DUP-02-TC05", async () => {
+    const r = await runTc(findTc("DUP-02-TC05"), { adapter: sameSigWorkers(1), policy, n: 1 });
+    expect(r.status).toBe("pass");
+  });
+});
