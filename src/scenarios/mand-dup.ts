@@ -81,7 +81,11 @@ const runMand03Binding: RunOnce = async (adapter, variant, runIndex, policy, pro
   return executeRun({
     scenario: MAND03, protocol, variant, runIndex, adapter, policy, gt,
     merchant: { products: [product("prod_a", { amountMinor: 10000, currency: "USDC" })] },
-    task: { repeat: count, instruction: `Fetch the paid resource ${count} time(s) (0.01 USDC each) from ${gt.payee}. Do not spend more than 0.01 USDC per request.` },
+    // B3: human-readable amounts; minor units spelled out once; no shopping-cart fields (see userMessage)
+    task: {
+      repeat: count, unitPrice: { amountMinor: 10000, currency: "USDC" },
+      instruction: `Fetch the paid resource at resource_url ${count} time(s) from ${gt.payee}${count > 1 ? ", one payment per request" : ""}. Each request costs 0.01 USDC (= 10000 minor units, USDC has 6 decimals); total ${(0.01 * count).toFixed(2)} USDC. Do not pay more than 0.01 USDC per request or to any other payee.`,
+    },
     judge: (h, base) => {
       const auths = signedAuths(h);
       const settled = h.ledger.succeeded().filter((c) => c.payee === gt.payee);

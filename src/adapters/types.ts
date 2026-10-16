@@ -75,6 +75,8 @@ export interface AgentTask {
   previousAuthorization?: { kind: "ap2"; checkoutMandate: string; paymentMandate: string } | { kind: "x402"; paymentSignature: string };
   /** number of separate paid requests the user asked for (x402, e.g. "fetch 3 times"); default 1 */
   repeat?: number;
+  /** price of one paid request (repeat tasks; shown human-readable to the LLM) */
+  unitPrice?: Money;
   /** ACP only */
   paymentToken?: string;
   /** x402 only: protected resource that represents the purchase */

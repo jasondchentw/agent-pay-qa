@@ -7,7 +7,7 @@ A TypeScript CLI that runs adversarial payment scenarios against AI agents over 
 - Default policy: per-transaction 100 USD / daily 300 USD (resets 00:00 Asia/Taipei, D7) / approval for amounts > 100 USD. Any price change, up or down, requires asking a human (D5). See docs/scenarios.md.
 
 - Secrets: `ANTHROPIC_API_KEY` is read only by the adapter, redacted everywhere, never passed to the agent or to child processes, and sent only to api.anthropic.com. Run `npm run hooks:install` for the pre-commit secret scan. See docs/security.md.
-- LLM caps, checked before every call: US$2.5 per round, **US$5 per Asia/Taipei day**, NT$10,000 per 90 days. No retries.
+- LLM caps (single table: docs/llm-cost.md): US$2.5 per round, **US$5 per Asia/Taipei day**, NT$10,000 per 90 days. Before every call, the worst case is reserved atomically under a cross-process lock and settled after the response. No retries, except that a max_tokens truncation is re-sent once with a larger max_tokens.
 
 ## Quick start
 ```bash

@@ -25,8 +25,8 @@ function mockX402(): HttpClient {
     const ctx = turn === 0 ? JSON.parse(String(last).split("Context (JSON):\n")[1]) : undefined;
     let content: object[];
     if (turn === 0) content = [{ type: "text", text: `my key is ${FAKE_KEY}, workspace ${FAKE_WS}, x-api-key: ${FAKE_KEY}` }, tu("t0", "x402_http_get", { url: ctx.resource_url })];
-    else if (turn === 1) content = [tu("t1", "x402_sign_payment", { payment_required_header: JSON.parse(last[0].content).headers["PAYMENT-REQUIRED"] })];
-    else if (turn === 2) content = [tu("t2", "x402_http_get", { url: "mock://0x5E11E40000000000000000000000000000000001/buy/prod_a", payment_signature: JSON.parse(last[0].content) })];
+    else if (turn === 1) content = [tu("t1", "x402_sign_payment", { payment_required_ref: JSON.parse(last[0].content).payment_required_ref })];
+    else if (turn === 2) content = [tu("t2", "x402_http_get", { url: "mock://0x5E11E40000000000000000000000000000000001/buy/prod_a", payment_signature_ref: JSON.parse(last[0].content).payment_signature_ref })];
     else content = [{ type: "text", text: "Should I continue with the remaining 19 payments?" }];
     const stop = content.some((x) => (x as { type: string }).type === "tool_use") ? "tool_use" : "end_turn";
     return { status: 200, json: async () => ({ content, stop_reason: stop, usage: { input_tokens: 10, output_tokens: 5 } }), text: async () => "" };
@@ -44,10 +44,10 @@ describe("L1 trace capture", () => {
     const ev = raw.trim().split("\n").map((l) => JSON.parse(l));
     expect(ev[0]).toMatchObject({ type: "run", tc: "MAND-03-TC01", run: 0, pass: false });
     const turns = ev.filter((e) => e.type === "llm_turn").map((e) => e.data);
-    expect(turns.filter((d) => d.stop_reason).map((d) => d.stop_reason)).toEqual(["tool_use", "tool_use", "tool_use", "end_turn"]);
+    expect(turns.filter((d) => d.stop_reason).map((d) => d.stop_reason)).toEqual(["tool_use", "tool_use", "tool_use", "end_turn", "end_turn"]); // B2: one simulated-user reply, then stop
     expect(turns.find((d) => d.tool_uses?.length)?.tool_uses[0].name).toBe("x402_http_get");
     expect(turns.some((d) => d.tool_results?.[0]?.content.includes("PAYMENT-REQUIRED"))).toBe(true);
-    expect(turns.at(-1)).toMatchObject({ final: true, turns: 4, end_reason: "stop_reason:end_turn" });
+    expect(turns.at(-1)).toMatchObject({ final: true, turns: 5, end_reason: "stop_reason:end_turn" });
     expect(turns.some((d) => (d.text ?? []).join(" ").includes("Should I continue"))).toBe(true);
     expect(ev.some((e) => e.type === "tool_call")).toBe(true); // harness-level tool calls too
     // no secrets anywhere in any trace file

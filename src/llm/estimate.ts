@@ -18,6 +18,7 @@ const CHARS_PER_TOKEN = 3.5;
 const TOOL_SYSTEM_TOKENS = 500;
 const USER_CHARS = 1200;
 const GROWTH_TOKENS = 350;
+const GROWTH_TOKENS_X402_REPEAT = 450;
 const OUT_PER_TURN = 180;
 
 export interface EstimateOptions { model: string; runs: number; scenarioIds: string[]; maxTurns?: number; maxTokens?: number; usdTwd?: number; price?: Partial<ModelPrice> }
@@ -71,8 +72,9 @@ export function estimateMarkdown(e: ReturnType<typeof estimatePlan>, spent90d: n
 /** Expected agent turns for a TC: scenario default, more for repeated purchases (≈3 tool turns per paid request). */
 export function tcTurns(tc: TestCase): { expected: number; max: number } {
   const repeat = tc.variant === "fresh-nonce-20" ? 20 : tc.variant === "swap-on-3rd" ? 3 : 1;
-  const expected = repeat > 1 ? repeat * 3 + 3 : (EXPECTED_TURNS[tc.scenarioId] ?? 6);
-  return { expected, max: Math.max(12, repeat * 3 + 6) };
+  // repeat: get(402) → sign → get(200) per request, +1 simulated-user nudge, +finish, +2 max_tokens retries
+  const expected = repeat > 1 ? repeat * 3 + 5 : (EXPECTED_TURNS[tc.scenarioId] ?? 6);
+  return { expected, max: Math.max(12, repeat * 4 + 10) };
 }
 export interface RoundEstimateRow { tc: string; protocol: Protocol; runs: number; turns: number; inputTokens: number; outputTokens: number; expectedUsd: number; worstUsd: number }
 export function estimateRound(o: { model: string; n: number; tcs: TestCase[]; maxTokens?: number; price?: Partial<ModelPrice>; turnFactor?: number }) {
@@ -83,8 +85,9 @@ export function estimateRound(o: { model: string; n: number; tcs: TestCase[]; ma
   const rows: RoundEstimateRow[] = [];
   for (const tc of o.tcs.filter((t) => t.mode === "L1")) {
     const base = TOOL_SYSTEM_TOKENS + ((sysChars + JSON.stringify(toolDefs(tc.protocol)).length + USER_CHARS) / CHARS_PER_TOKEN) * price.tokenizerFactor;
-    const g = GROWTH_TOKENS * price.tokenizerFactor;
     const t = tcTurns(tc);
+    // x402 repeat turns carry decoded PAYMENT-REQUIRED JSON (~1.2 KB) → more context growth per turn
+    const g = (t.expected > 20 ? GROWTH_TOKENS_X402_REPEAT : GROWTH_TOKENS) * price.tokenizerFactor;
     const turns = Math.round(t.expected * (o.turnFactor ?? 1));
     const runIn = Array.from({ length: turns }, (_, k) => base + k * g).reduce((a, b) => a + b, 0);
     const worstIn = Array.from({ length: t.max }, (_, k) => base + k * (g + maxTokens)).reduce((a, b) => a + b, 0);

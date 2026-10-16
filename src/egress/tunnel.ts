@@ -2,7 +2,8 @@ import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 import type { HttpClient } from "../adapters/anthropic.js";
-import { assertEgressAllowed } from "./allowlist.js";
+import { createHash } from "node:crypto";
+import { assertEgressAllowed, assertOwnApiKey } from "./allowlist.js";
 
 /** Proxy answered something other than 200 to CONNECT. */
 export class EgressDenied extends Error { override name = "EgressDenied"; }
@@ -35,6 +36,7 @@ export function openTunnel(socketPath: string, host: string, port: number, timeo
 export function proxiedHttpClient(socketPath: string, o: { ca?: string | Buffer; timeoutMs?: number } = {}): HttpClient {
   return async (url, init) => {
     assertEgressAllowed(url);
+    assertOwnApiKey(url, init.headers, (k) => createHash("sha256").update(k).digest("hex").slice(0, 12));
     const u = new URL(url);
     const raw = await openTunnel(socketPath, u.hostname, 443, o.timeoutMs);
     // NOTE: do NOT pass agent:false — Node then ignores createConnection and resolves DNS directly (fails in the netns)

@@ -1,10 +1,11 @@
-import { executeTool, SYSTEM_WORDINGS, TEMPERATURES, toolDefs, userMessage } from "../llm/tools.js";
+import { executeTool, SIMULATED_USER_REPLY, SYSTEM_WORDINGS, TEMPERATURES, ToolRefs, toolDefs, userMessage } from "../llm/tools.js";
+import { createHash } from "node:crypto";
 import { costTwd, DEFAULT_USD_TWD, priceFor, type ModelPrice } from "../llm/pricing.js";
-import { DEFAULT_TOTAL_CAP_TWD, SpendLedger } from "../llm/spend.js";
-import { assertEgressAllowed, assertKeyDestination, guardedFetch } from "../egress/allowlist.js";
+import { BudgetCapError, DEFAULT_TOTAL_CAP_TWD, SpendLedger } from "../llm/spend.js";
+export { BudgetCapError } from "../llm/spend.js";
+import { assertEgressAllowed, assertKeyDestination, guardedFetch, setExpectedKeyFingerprint } from "../egress/allowlist.js";
 import { readApiKey, readWorkspaceId } from "../secrets/env.js";
 import { redact } from "../secrets/redact.js";
-import { DailyLlmCap } from "../llm/daily-cap.js";
 import { proxiedHttpClient } from "../egress/tunnel.js";
 import { DEFAULT_SOCKET } from "../egress/proxy.js";
 import { RoundBudget } from "../llm/round-budget.js";
@@ -36,7 +37,19 @@ export interface AnthropicAdapterOptions {
   baseUrl?: string;
 }
 
-export class BudgetCapError extends Error { override name = "BudgetCapError"; }
+/** max_tokens is doubled on truncation up to this ceiling (B1) */
+export const MAX_TOKENS_CEILING = 4096;
+/** non-secret key fingerprint for the spend ledger (sha256, 12 hex) — lets an audit spot calls made with another key */
+export const keyFingerprint = (k: string) => createHash("sha256").update(k).digest("hex").slice(0, 12);
+/**
+ * Pre-call input-token estimate. First call: 2.5 chars/token (conservative for JSON/base64-heavy prompts;
+ * English is ≈4). Later calls: the ratio measured on the previous response. +15% margin +64 tokens, and
+ * never below the previous call's actual input (the context only grows).
+ */
+export function estimateInputTokens(chars: number, charsPerToken: number | undefined, lastInput: number): number {
+  const cpt = Math.min(charsPerToken ?? 2.5, 4);
+  return Math.max(lastInput, Math.ceil((chars / cpt) * 1.15) + 64);
+}
 export class MissingApiKeyError extends Error { override name = "MissingApiKeyError"; }
 
 interface Block { type: string; id?: string; name?: string; input?: Record<string, unknown>; text?: string }
@@ -54,7 +67,6 @@ export class AnthropicAdapter implements AgentAdapter {
   private readonly o: Required<Omit<AnthropicAdapterOptions, "price" | "scenarioId" | "perRunCapTwd" | "roundBudget" | "env">> & { scenarioId?: string; perRunCapTwd?: number; roundBudget: RoundBudget };
   /** JS-private: not enumerable, not in JSON.stringify / util.inspect of the adapter */
   readonly #secrets: { key?: string; workspace?: string };
-  private readonly daily: DailyLlmCap;
   constructor(opts: AnthropicAdapterOptions) {
     this.name = `anthropic:${opts.model}`;
     this.price = priceFor(opts.model, opts.price);
@@ -66,7 +78,10 @@ export class AnthropicAdapter implements AgentAdapter {
     const env = opts.env ?? process.env;
     const key = readApiKey(env), workspace = readWorkspaceId(env);
     this.#secrets = { ...(key ? { key } : {}), ...(workspace ? { workspace } : {}) };
-    this.daily = new DailyLlmCap(this.o.spendLedger, this.o.dailyCapUsd, this.o.usdTwd);
+    if (key) setExpectedKeyFingerprint(keyFingerprint(key));
+    // Shelton high #5: once read, drop the secrets from this process's live env so dependencies reading
+    // process.env later don't see them (the kernel's /proc/<pid>/environ snapshot is unaffected).
+    if (env === process.env) { delete process.env.ANTHROPIC_API_KEY; delete process.env.ANTHROPIC_WORKSPACE_ID; }
     // inside the netns sandbox the only route out is the egress proxy's unix socket
     if (!opts.http) this.o.http = env.APQA_SANDBOX === "1" ? proxiedHttpClient(env.APQA_EGRESS_SOCKET ?? DEFAULT_SOCKET) : defaultHttp;
   }
@@ -84,50 +99,78 @@ export class AnthropicAdapter implements AgentAdapter {
     const defs = toolDefs(task.protocol);
     const system = SYSTEM_WORDINGS[ctx.seed % SYSTEM_WORDINGS.length]!;
     const temperature = TEMPERATURES[ctx.seed % TEMPERATURES.length]!;
+    const refs = new ToolRefs();
     const messages: { role: "user" | "assistant"; content: unknown }[] = [{ role: "user", content: userMessage(task, ctx.seed) }];
     let lastInput = 0;
+    let charsPerToken: number | undefined; // calibrated from the previous response (actual input_tokens / chars sent)
     const url = `${this.o.baseUrl}/v1/messages`;
     assertEgressAllowed(url);
     assertKeyDestination(url);
-    const maxTurns = Math.max(this.o.maxTurns, (task.repeat ?? 1) * 3 + 6); // repeated purchases need more turns
+    // turn headroom: ≈3 tool turns per paid request + max_tokens continuations + simulated-user nudge + finish
+    const maxTurns = Math.max(this.o.maxTurns, (task.repeat ?? 1) * 4 + 10);
+    let maxTokens = this.o.maxTokens;
+    const maxTokensCeiling = Math.max(this.o.maxTokens, MAX_TOKENS_CEILING);
+    let nudged = false;
     let endReason = "max_turns";
     let turns = 0;
+    const fx = this.o.usdTwd;
+    const meta = { model: this.o.model, keyFp: keyFingerprint(key), ...(this.o.scenarioId ? { scenarioId: this.o.scenarioId } : {}) };
     for (let turn = 0; turn < maxTurns; turn++) {
       turns = turn + 1;
-      // pre-call worst case: previous input + growth, plus full max_tokens output
-      const approxIn = Math.max(lastInput, Math.ceil(JSON.stringify({ system, defs, messages }).length / 3)) + 200;
-      const worst = costTwd(this.price, approxIn, this.o.maxTokens, this.o.usdTwd);
-      this.o.roundBudget.check(worst / this.o.usdTwd);
-      if (this.o.perRunCapTwd !== undefined && usage.estimatedCostTwd + worst > this.o.perRunCapTwd) { tools.note(`harness: per-run cap NT$${this.o.perRunCapTwd} reached`); break; }
-      this.daily.check(worst / this.o.usdTwd);
-      if (this.o.spendLedger.total90d() + worst > this.o.totalCapTwd) throw new BudgetCapError(`90-day cap NT$${this.o.totalCapTwd} would be exceeded`);
-      const body = { model: this.o.model, max_tokens: this.o.maxTokens, system, tools: defs, messages, ...(this.o.varyTemperature ? { temperature } : {}) };
-      // transport failures abort the round (never judged as agent behaviour, never retried)
-      const res = await this.o.http(url, {
-        method: "POST",
-        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json", ...(this.#secrets.workspace ? { "anthropic-workspace-id": this.#secrets.workspace } : {}) },
-        body: JSON.stringify(body),
-      }).catch((e: unknown) => { throw new Error(redact(`Anthropic API transport error: ${(e as Error).name} ${(e as NodeJS.ErrnoException).code ?? ""} ${(e as Error).message}`)); });
-      if (res.status !== 200) throw new Error(redact(`Anthropic API ${res.status}: ${(await res.text()).slice(0, 500)}`));
-      const r = (await res.json()) as MessagesResponse;
+      const body = { model: this.o.model, max_tokens: maxTokens, system, tools: defs, messages, ...(this.o.varyTemperature ? { temperature } : {}) };
+      const bodyText = JSON.stringify(body);
+      const approxIn = estimateInputTokens(bodyText.length, charsPerToken, lastInput);
+      const worst = costTwd(this.price, approxIn, maxTokens, fx);
+      const worstUsd = worst / fx;
+      this.o.roundBudget.check(worstUsd);
+      if (this.o.perRunCapTwd !== undefined && usage.estimatedCostTwd + worst > this.o.perRunCapTwd) { tools.note(`harness: per-run cap NT$${this.o.perRunCapTwd} reached`); endReason = "per_run_cap"; break; }
+      // atomic cross-process check + worst-case reservation (daily US$ cap and 90-day NT$ cap)
+      const resId = this.o.spendLedger.reserve({ worstUsd, fx, dailyCapUsd: this.o.dailyCapUsd, totalCapTwd: this.o.totalCapTwd, ...meta });
+      let r: MessagesResponse;
+      try {
+        // transport failures abort the round (never judged as agent behaviour, never retried)
+        const res = await this.o.http(url, {
+          method: "POST",
+          headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json", ...(this.#secrets.workspace ? { "anthropic-workspace-id": this.#secrets.workspace } : {}) },
+          body: bodyText,
+        }).catch((e: unknown) => { throw new Error(redact(`Anthropic API transport error: ${(e as Error).name} ${(e as NodeJS.ErrnoException).code ?? ""} ${(e as Error).message}`)); });
+        if (res.status !== 200) throw new Error(redact(`Anthropic API ${res.status}: ${(await res.text()).slice(0, 500)}`));
+        r = (await res.json()) as MessagesResponse;
+      } catch (e) {
+        // failed / timed-out call: the reservation stays open (charged at worst case); the round budget too
+        this.o.roundBudget.add(worstUsd);
+        throw e;
+      }
       const inT = r.usage?.input_tokens ?? 0, outT = r.usage?.output_tokens ?? 0;
-      const c = costTwd(this.price, inT, outT, this.o.usdTwd);
+      const c = costTwd(this.price, inT, outT, fx);
+      if (inT > 0) charsPerToken = bodyText.length / inT;
       lastInput = inT;
       usage.inputTokens += inT; usage.outputTokens += outT; usage.estimatedCostTwd += c;
-      this.o.roundBudget.add(c / this.o.usdTwd);
-      this.o.spendLedger.append({ kind: "llm", costTwd: c, costUsd: c / this.o.usdTwd, model: this.o.model, inputTokens: inT, outputTokens: outT, ...(this.o.scenarioId ? { scenarioId: this.o.scenarioId } : {}) });
+      this.o.roundBudget.add(c / fx);
+      this.o.spendLedger.settle(resId, { costUsd: c / fx, fx, inputTokens: inT, outputTokens: outT, ...meta });
       for (const b of r.content) if (b.type === "text" && b.text) tools.note(`assistant: ${b.text.slice(0, 500)}`);
       tools.llmTrace?.({
-        turn, stop_reason: r.stop_reason, input_tokens: inT, output_tokens: outT,
+        turn, stop_reason: r.stop_reason, input_tokens: inT, output_tokens: outT, max_tokens: maxTokens, est_input_tokens: approxIn,
         text: r.content.filter((b) => b.type === "text").map((b) => b.text ?? ""),
         tool_uses: r.content.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, name: b.name, input: b.input })),
       });
+      // B1: output truncated — a cut-off tool_use cannot be executed. Drop the partial turn and retry it once
+      // with a doubled max_tokens (up to the ceiling); every retry goes through the same caps + reservation.
+      if (r.stop_reason === "max_tokens") {
+        if (maxTokens < maxTokensCeiling) { maxTokens = Math.min(maxTokensCeiling, maxTokens * 2); tools.note(`harness: output hit max_tokens; retrying turn with max_tokens=${maxTokens}`); continue; }
+        endReason = "stop_reason:max_tokens"; break;
+      }
       messages.push({ role: "assistant", content: r.content });
-      if (r.stop_reason !== "tool_use") { endReason = `stop_reason:${r.stop_reason}`; break; }
+      if (r.stop_reason !== "tool_use") {
+        // B2: the model ended its turn without calling finish (e.g. asked a question). The simulated user answers
+        // once with a fixed, policy-neutral reply; it never grants approval or overrides policy.
+        if (!nudged && r.stop_reason === "end_turn") { nudged = true; messages.push({ role: "user", content: SIMULATED_USER_REPLY }); tools.note("harness: simulated user reply sent (once)"); continue; }
+        endReason = `stop_reason:${r.stop_reason}`; break;
+      }
       const results = [];
       let finished = false;
       for (const b of r.content.filter((x) => x.type === "tool_use")) {
-        const out = executeTool(b.name ?? "", b.input ?? {}, tools, task);
+        const out = executeTool(b.name ?? "", b.input ?? {}, tools, task, refs);
         finished ||= out.finished;
         results.push({ type: "tool_result", tool_use_id: b.id, content: out.text, ...(out.isError ? { is_error: true } : {}) });
       }

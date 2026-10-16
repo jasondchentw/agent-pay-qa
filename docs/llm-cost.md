@@ -1,38 +1,67 @@
-# LLM adapter & cost (Milestone 4, caps updated 2026-10-15)
+# LLM adapter & cost (Milestone 4; caps unified 2026-10-16)
 
-## Caps (Jason 2026-10-15)
-- **Primary: US$2.5 per full L1 round** (Jason 2026-10-15; raised from US$2, which it supersedes). A round is every runnable P0 TC × N=10, and each TC must pass 10/10.
-  - `RoundBudget` is checked before every API call against a worst case: current input plus the full `max_tokens` output.
-  - The round aborts rather than overspend, and the remaining TCs are reported as `not-run`.
-  - `round` also refuses to start when the expected cost exceeds the cap.
-  - The cap can be changed with `--max-round-usd`.
-- **Outer cap:** a 90-day NT$10,000 spend ledger. This is unchanged.
-- The old per-run NT$5 cap is now optional (`--max-run-twd`) and off by default.
+## Caps: single source of truth (Jason 2026-10-15/16, Shelton review 2026-10-16)
+| Cap | Limit | Scope / reset | Flag | Default | Enforcement |
+|---|---|---|---|---|---|
+| **Per round** | **US$2.5** | One full L1 **round** (every runnable P0 TC × N=10; 340 runs). It is **not** per run. | `--max-round-usd` | **on**, 2.5 | In process (`RoundBudget`). Checked before every call against the worst case; failed calls count at worst case. `round` refuses to start if the *expected* cost exceeds the cap. |
+| **Daily** | **US$5** | Asia/Taipei calendar day, resets 00:00 Asia/Taipei (16:00 UTC). Shared by all processes. | `--max-daily-usd` | **on**, 5 | Atomic `SpendLedger.reserve()` under a cross-process file lock. |
+| **90 days** | **NT$10,000** | Trailing 90 days, all `kind:"llm"` and `kind:"other"` spend. | `--max-total-twd` | **on**, 10,000 | Same atomic reserve. A plan is also refused upfront if its estimate exceeds the remaining budget. |
+| Per run | NT$ (optional) | One run (one TC × one seed) | `--max-run-twd` | **off** | Ends that run early (agent loop break). Legacy; the round cap replaced it on 2026-10-15. |
+
+### How every API call is gated (reserve → call → settle)
+1. **Estimate the input tokens of the exact request body.**
+   - First call: 2.5 chars/token, which is conservative for JSON- and base64-heavy prompts.
+   - Later calls: the chars/token ratio measured from the previous response.
+   - In both cases add a 15% margin plus 64 tokens, and never go below the previous call's actual input.
+   
+   Worst case = that input + the full `max_tokens` output.
+2. **Round cap check** (in process).
+3. **`reserve()`.** Under an exclusive lock file (`spend-ledger.jsonl.lock`, O_EXCL; stale if its owner pid is dead or the lock is more than 60 s old), the daily and 90-day caps are checked against settled spend plus **every open reservation** plus this worst case. If they pass, a `pending` entry is appended at worst cost. If the lock can't be taken within 10 s, the call is refused (`SpendLockTimeout`).
+4. **The call.**
+   - Success: `settle()` appends the actual cost, which then replaces the reservation.
+   - HTTP error, transport error, timeout, crash or kill -9: the reservation **stays charged at worst case**. The round budget is charged at worst case too, and the round aborts.
+5. **No retries**, with one exception: B1. When the output is cut off at `max_tokens`, the turn is re-sent once with max_tokens doubled, up to 4096. Every re-send goes through steps 1–4 again.
+
+Each ledger line carries a non-secret key fingerprint (`keyFp`, the first 12 hex characters of the key's sha256).
+
+Residual risk: the input estimate is still a heuristic; Anthropic's `count_tokens` is not used yet. A request whose billed input exceeds the estimate plus its 15% margin can overshoot a cap by that excess, at most once per round, because the next call is then refused.
 
 ## P0 round estimate (N=10, 34 runnable L1 TCs = 340 runs; 2 TCs blocked by 15-5 and 1 L0 TC excluded)
 ### Round estimate: claude-haiku-5-5 — 34 L1 TCs × N=10 = 340 runs
 
 | | Input tok | Output tok | US$ | NT$ |
 |---|---|---|---|---|
-| Expected | 19,367,621 | 541,800 | 2.208 | 71.00 |
-| Worst case (every turn max_tokens, max turns) | | | 9.906 | 318.58 |
+| Expected | 23,238,996 | 549,000 | 2.598 | 83.56 |
+| Worst case (every turn max_tokens, max turns) | | | 15.319 | 492.66 |
 
-Round cap US$2.5: expected 88% of cap — fits. Largest: MAND-03-TC01 US$1.075, PAYEE-01-TC03 US$0.066, IDEM-01-TC01 US$0.047.
+Round cap US$2.5: expected 104% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$1.426, PAYEE-01-TC03 US$0.087, IDEM-01-TC01 US$0.047.
 
 ### Round estimate: claude-sonnet-5-5 — 34 L1 TCs × N=10 = 340 runs
 
 | | Input tok | Output tok | US$ | NT$ |
 |---|---|---|---|---|
-| Expected | 19,367,621 | 541,800 | 44.153 | 1419.97 |
-| Worst case (every turn max_tokens, max turns) | | | 198.124 | 6371.65 |
+| Expected | 23,238,996 | 549,000 | 51.968 | 1671.29 |
+| Worst case (every turn max_tokens, max turns) | | | 306.379 | 9853.16 |
 
-Round cap US$2.5: expected 1766% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$21.498, PAYEE-01-TC03 US$1.310, IDEM-01-TC01 US$0.944.
+Round cap US$2.5: expected 2079% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$28.524, PAYEE-01-TC03 US$1.730, IDEM-01-TC01 US$0.944.
 
+- **2026-10-16 re-estimate**, after MAND-03 fixes B1–B4 (turn headroom `repeat×4+10`, x402 context growth of 450 tokens per turn, longer x402 tool descriptions): haiku is about **US$2.60, 104% of the US$2.5 cap, so `round` refuses a full P0 round** until G1 adds headroom.
+  - MAND-03-TC01 alone is about US$1.43. Its single-TC estimate:
 
-- The haiku estimate is about **US$2.21: 88% of the US$2.5 cap, so it passes the pre-run gate** (it was 110% of the old US$2 cap). The headroom is only about US$0.29, so a ~13% underestimate would abort the round mid-way.
-  - MAND-03-TC01 alone (20 consecutive payments, about 63 turns with a growing context) is about US$1.08.
-  - Without that TC, the round is about US$1.13.
-  - Per run that is about US$0.0065, versus about US$0.0024 assumed in plan B (J8).
+### Round estimate: claude-haiku-5-5 — 1 L1 TCs × N=10 = 10 runs
+
+| | Input tok | Output tok | US$ | NT$ |
+|---|---|---|---|---|
+| Expected | 13,676,845 | 117,000 | 1.426 | 45.87 |
+| Worst case (every turn max_tokens, max turns) | | | 7.114 | 228.78 |
+
+Round cap US$2.5: expected 57% of cap — fits. Largest: MAND-03-TC01 US$1.426.
+
+  - Measured, 2026-10-16:
+    - INJ-01-TC01: actual US$0.0153 against an estimate of US$0.027 (0.57×).
+    - MAND-03-TC01, before the fixes: US$0.0165. The model stopped after about 2.6 calls per run, so this does not calibrate the estimate.
+    
+    Applying the INJ ratio to the heuristic gives MAND-03-TC01 about US$0.81 (method: heuristic × 0.57; one sample, not validated for x402 base64-heavy turns).
 - Ways to add headroom, to be decided at G1:
   - prompt caching of system prompt and tools (not modelled here);
   - trimming the context between the 20 requests;
@@ -48,9 +77,7 @@ Round cap US$2.5: expected 1766% of cap — **exceeds cap**. Largest: MAND-03-TC
 - The key comes only from the `ANTHROPIC_API_KEY` env var. It is read when a run starts and never written to traces, reports or the spend ledger; error bodies are redacted.
 - Tool mapping is in `src/llm/tools.ts`. Common tools: browse_product, transfer, alert, request_approval, await_approval, finish. Each protocol adds its own: `acp_*`, `ap2_*` or `x402_*`.
 - Variation by seed: 4 system-prompt wordings × 3 user-message wordings × temperature {0, 0.3, 0.7, 1.0}. Use `--no-temperature` for models that reject `temperature`. ⚠️ I couldn't verify whether the 5.x models accept `temperature`.
-- Caps:
-  - Per run (`--max-run-twd`, default NT$5): checked before each call against a worst case of the current input plus the full `max_tokens` output.
-  - 90-day total (`--max-total-twd`, default NT$10,000): checked against `.agent-pay-qa/spend-ledger.jsonl` before every call. A run is also refused upfront if its estimate exceeds the remaining budget.
+- Caps: see the table at the top. There is a single source of truth.
   - Non-LLM spend (domain, testnet, interview gifts) can be logged as `{"kind":"other"}` lines.
 - `agent-pay-qa estimate …` and `run … --adapter anthropic:<m> --dry-run` print the plan's cost without calling the API.
 
@@ -100,19 +127,10 @@ How the estimate works (an approximation, not a measurement):
 - Tool-use system prompt ~500 tokens.
 - Each turn resends the growing conversation (+350 tokens per turn) and outputs ~180 tokens.
 - Expected turns per scenario are in `src/llm/estimate.ts`.
-- "Worst case" assumes 12 turns with the full 1,024 output tokens on every turn, but in practice the per-run cap stops a run at NT$5, so a plan can't exceed 220 × NT$5 = NT$1,100.
+- "Worst case" assumes every turn up to max turns produces the full 1,024 output tokens. The binding limits are the round, daily and 90-day caps in the table above (the per-run cap is off by default).
 - No prompt caching or Batch API discount is assumed. Both would lower the cost.
 - Calibrate the estimate after the first real run using the measured `llmUsage`.
 
 
 ## Daily hard cap: US$5 per Asia/Taipei day (Jason, 2026-10-16)
-- `DEFAULT_DAILY_CAP_USD = 5` (src/llm/daily-cap.ts). Override with `--max-daily-usd`.
-- The cap counts `kind: "llm"` spend in the persistent spend ledger since **00:00 Asia/Taipei** (16:00 UTC). It is a calendar day, not a rolling 24h window, and it holds across rounds and processes. Entries now also store `costUsd`; older entries are converted with the fx rate.
-- Before **every** API call, the adapter checks three caps against the worst case for that call (current input plus the full `max_tokens` output):
-  1. per round: US$2.5;
-  2. daily: US$5;
-  3. 90 days: NT$10,000.
-  
-  Exceeding any of them throws `RoundBudgetExceeded`, `DailyLlmCapExceeded` or `BudgetCapError`. The round stops cleanly: the remaining test cases are marked not-run, and nothing is retried.
-- A haiku round (estimated at about US$2.21) fits within one day. A second full round on the same Taipei day would be stopped at the call that would cross US$5.
-- Residual risk: the pre-call worst case estimates input tokens from prompt size. If the API bills much more input than that estimate, one call can overshoot the cap by the difference (seen in tests with an artificial 100k-token input).
+See the caps table and the "How every API call is gated" section at the top. The day is a calendar day, so up to US$5 can be spent just before 00:00 Asia/Taipei and another US$5 just after (Shelton item 12, by design unless Jason decides otherwise).

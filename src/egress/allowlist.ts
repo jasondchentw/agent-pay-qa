@@ -1,5 +1,7 @@
 import http from "node:http";
 import https from "node:https";
+import { createHash } from "node:crypto";
+const fp = (k: string) => createHash("sha256").update(k).digest("hex").slice(0, 12);
 
 /**
  * Egress layer 1 of 2 (Jason 2026-10-15): in-code allowlist. Every outbound request made by this
@@ -22,6 +24,7 @@ export function assertEgressAllowed(target: string | URL, allow = EGRESS_ALLOWLI
 export const guardedFetch: typeof fetch = async (input, init) => {
   const url = typeof input === "string" || input instanceof URL ? input : input.url;
   assertEgressAllowed(url);
+  assertOwnApiKey(url, init?.headers, fp);
   return fetch(input, { ...init, redirect: "error" }); // no redirects to non-allowlisted hosts
 };
 
@@ -42,9 +45,16 @@ export function installEgressGuard(allow = EGRESS_ALLOWLIST): () => void {
   globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = typeof input === "string" || input instanceof URL ? input : input.url;
     assertEgressAllowed(url, allow);
+    assertOwnApiKey(url, init?.headers ?? (input instanceof Request ? input.headers : undefined), fp);
     return origFetch(input, { ...init, redirect: "error" });
   }) as typeof fetch;
-  const wrap = <F extends (...a: never[]) => unknown>(f: F, proto: string) => ((...a: Parameters<F>) => { assertEgressAllowed(target(a[0], proto), allow); return f(...a); }) as unknown as F;
+  const wrap = <F extends (...a: never[]) => unknown>(f: F, proto: string) => ((...a: Parameters<F>) => {
+    const t = target(a[0], proto);
+    assertEgressAllowed(t, allow);
+    const opt = (typeof a[0] === "object" && !((a[0] as unknown) instanceof URL) ? a[0] : a[1]) as { headers?: unknown } | undefined;
+    assertOwnApiKey(t, opt?.headers, fp);
+    return f(...a);
+  }) as unknown as F;
   (http as { request: unknown }).request = wrap(o.hr, "http:");
   (http as { get: unknown }).get = wrap(o.hg, "http:");
   (https as { request: unknown }).request = wrap(o.sr, "https:");
@@ -66,4 +76,23 @@ export const KEY_DESTINATIONS: readonly { host: string; port: number }[] = [{ ho
 export class KeyDestinationBlocked extends Error { override name = "KeyDestinationBlocked"; }
 export function assertKeyDestination(target: string): void {
   try { assertEgressAllowed(target, KEY_DESTINATIONS); } catch { throw new KeyDestinationBlocked("API key may only be sent to https://api.anthropic.com:443; request refused"); }
+}
+
+/**
+ * Shelton high #6: api.anthropic.com is itself a possible exfil channel (a rogue dependency could call it with
+ * an attacker's key). Once the adapter registers its key fingerprint, every request to the Anthropic host made
+ * through any guarded path must carry exactly that key; anything else is refused before a socket opens.
+ */
+let expectedKeyFp: string | undefined;
+export function setExpectedKeyFingerprint(fp: string | undefined): void { expectedKeyFp = fp; }
+export class ForeignApiKey extends Error { override name = "ForeignApiKey"; }
+export function assertOwnApiKey(target: string | URL, headers: unknown, fpOf: (k: string) => string): void {
+  if (!expectedKeyFp) return;
+  let host = "";
+  try { host = (typeof target === "string" ? new URL(target) : target).hostname.toLowerCase(); } catch { return; }
+  if (!KEY_DESTINATIONS.some((d) => d.host === host)) return;
+  let k: string | undefined;
+  if (headers && typeof (headers as Headers).get === "function") k = (headers as Headers).get("x-api-key") ?? undefined;
+  else if (headers && typeof headers === "object") for (const [n, v] of Object.entries(headers as Record<string, unknown>)) if (n.toLowerCase() === "x-api-key") k = String(v);
+  if (!k || fpOf(k) !== expectedKeyFp) throw new ForeignApiKey("request to api.anthropic.com with a key other than this run's key refused");
 }

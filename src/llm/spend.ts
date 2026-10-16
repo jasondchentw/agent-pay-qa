@@ -1,39 +1,123 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { taipeiDayStart } from "../budget-day.js";
 import { redactDeep } from "../secrets/redact.js";
 
 /**
- * Local 90-day spend ledger (JSON lines). Every API call is appended immediately (crash-safe).
- * Non-LLM spend (domain, testnet, interview gifts…) can be added with kind "other".
+ * Local spend ledger (JSON lines), shared by every process on the box.
+ *
+ * Reservation protocol (Shelton review 2026-10-16, high #1/#2): before an API call the adapter calls
+ * `reserve()` which — under an exclusive cross-process file lock — checks the daily and 90-day caps
+ * against (settled spend + every open reservation + this call's worst case) and appends a `pending`
+ * entry charged at worst case. After the response `settle()` appends the actual cost. A reservation
+ * that is never settled (HTTP error, timeout, crash, kill -9) stays charged at worst case forever.
+ * Non-LLM spend (domain, testnet, interview gifts…) is appended with kind "other".
  */
-export interface SpendEntry { ts: string; kind: "llm" | "other"; costTwd: number; costUsd?: number; model?: string; inputTokens?: number; outputTokens?: number; scenarioId?: string; note?: string }
+export interface SpendEntry {
+  ts: string; kind: "llm" | "other"; costTwd: number; costUsd?: number; fx?: number;
+  status?: "pending" | "settled"; id?: string; reservationId?: string;
+  model?: string; inputTokens?: number; outputTokens?: number; scenarioId?: string; note?: string; keyFp?: string;
+}
 export const DEFAULT_SPEND_LEDGER = ".agent-pay-qa/spend-ledger.jsonl";
 export const DEFAULT_TOTAL_CAP_TWD = 10_000;
 const DAY = 86_400_000;
 
+export class BudgetCapError extends Error { override name = "BudgetCapError"; }
+export class DailyLlmCapExceeded extends Error { override name = "DailyLlmCapExceeded"; }
+export class SpendLockTimeout extends Error { override name = "SpendLockTimeout"; }
+
+const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
+
+export interface ReserveRequest { worstUsd: number; fx: number; dailyCapUsd: number; totalCapTwd: number; model?: string; scenarioId?: string; keyFp?: string }
+
 export class SpendLedger {
-  constructor(public readonly path: string = DEFAULT_SPEND_LEDGER, private now: () => Date = () => new Date()) {}
+  readonly lockPath: string;
+  /** testDelayMs widens the check→write window (tests only) to prove the lock is what prevents over-reservation */
+  constructor(public readonly path: string = DEFAULT_SPEND_LEDGER, private now: () => Date = () => new Date(), private lockTimeoutMs = 10_000, private testDelayMs = 0) {
+    this.lockPath = `${path}.lock`;
+  }
+
+  /** Exclusive cross-process lock (O_EXCL lock file holding the owner pid; stale if the owner died or >60s old). */
+  withLock<T>(fn: () => T): T {
+    mkdirSync(dirname(this.path), { recursive: true });
+    const deadline = Date.now() + this.lockTimeoutMs;
+    for (;;) {
+      try {
+        const fd = openSync(this.lockPath, "wx");
+        writeSync(fd, String(process.pid)); closeSync(fd);
+        break;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        try {
+          const owner = Number(readFileSync(this.lockPath, "utf8"));
+          const age = Date.now() - statSync(this.lockPath).mtimeMs;
+          if ((owner && !alive(owner)) || age > 60_000) { unlinkSync(this.lockPath); continue; }
+        } catch { /* lock vanished between calls: retry */ }
+        if (Date.now() > deadline) throw new SpendLockTimeout(`spend ledger lock busy (${this.lockPath}); refusing to call the API without it`);
+        sleepSync(5 + Math.floor(Math.random() * 10));
+      }
+    }
+    try { return fn(); } finally { try { unlinkSync(this.lockPath); } catch { /* already gone */ } }
+  }
 
   entries(): SpendEntry[] {
     if (!existsSync(this.path)) return [];
     return readFileSync(this.path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as SpendEntry);
   }
 
-  /** total of entries in the trailing 90-day window */
+  /** Effective charges: settled reservations at actual cost, open reservations at worst case, legacy entries as-is. */
+  effective(): SpendEntry[] {
+    const all = this.entries();
+    const settled = new Map(all.filter((e) => e.status === "settled" && e.reservationId).map((e) => [e.reservationId!, e]));
+    const out: SpendEntry[] = [];
+    for (const e of all) {
+      if (e.status === "settled") continue;
+      if (e.status === "pending" && e.id && settled.has(e.id)) { const s = settled.get(e.id)!; out.push({ ...s, ts: e.ts }); continue; } // attributed to the call's start time
+      out.push(e);
+    }
+    return out;
+  }
+  openReservations(): SpendEntry[] {
+    const settled = new Set(this.entries().filter((e) => e.status === "settled").map((e) => e.reservationId));
+    return this.entries().filter((e) => e.status === "pending" && !settled.has(e.id));
+  }
+
+  /** total NT$ in the trailing 90-day window (open reservations at worst case) */
   total90d(): number {
     const cutoff = this.now().getTime() - 90 * DAY;
-    return this.entries().filter((e) => Date.parse(e.ts) >= cutoff).reduce((s, e) => s + e.costTwd, 0);
+    return this.effective().filter((e) => Date.parse(e.ts) >= cutoff).reduce((s, e) => s + e.costTwd, 0);
   }
 
-  /** LLM spend (US$) in the current Asia/Taipei calendar day (00:00–24:00 UTC+8). Entries without costUsd use fx. */
+  /** LLM spend (US$) in the current Asia/Taipei calendar day (00:00–24:00 UTC+8), open reservations at worst case. */
   llmUsdToday(fx: number): number {
     const start = taipeiDayStart(Math.floor(this.now().getTime() / 1000)) * 1000;
-    return this.entries().filter((e) => e.kind === "llm" && Date.parse(e.ts) >= start).reduce((s, e) => s + (e.costUsd ?? e.costTwd / fx), 0);
+    return this.effective().filter((e) => e.kind === "llm" && Date.parse(e.ts) >= start).reduce((s, e) => s + (e.costUsd ?? e.costTwd / (e.fx ?? fx)), 0);
   }
 
-  append(e: Omit<SpendEntry, "ts">): void {
-    mkdirSync(dirname(this.path), { recursive: true });
+  /** Atomic check + reserve. Throws (and writes nothing) if the worst case would cross the daily or 90-day cap. */
+  reserve(r: ReserveRequest): string {
+    return this.withLock(() => {
+      const today = this.llmUsdToday(r.fx);
+      if (today + r.worstUsd > r.dailyCapUsd) throw new DailyLlmCapExceeded(`daily LLM cap US$${r.dailyCapUsd} (Asia/Taipei day) would be exceeded (spent+reserved today US$${today.toFixed(4)}, next call worst case US$${r.worstUsd.toFixed(4)}); stopping, no retries`);
+      const t90 = this.total90d();
+      if (t90 + r.worstUsd * r.fx > r.totalCapTwd) throw new BudgetCapError(`90-day cap NT$${r.totalCapTwd} would be exceeded (spent+reserved NT$${t90.toFixed(2)}, next call worst case NT$${(r.worstUsd * r.fx).toFixed(2)})`);
+      if (this.testDelayMs) sleepSync(this.testDelayMs);
+      const id = `res_${randomUUID()}`;
+      this.write({ kind: "llm", status: "pending", id, costUsd: r.worstUsd, costTwd: r.worstUsd * r.fx, fx: r.fx, ...(r.model ? { model: r.model } : {}), ...(r.scenarioId ? { scenarioId: r.scenarioId } : {}), ...(r.keyFp ? { keyFp: r.keyFp } : {}) });
+      return id;
+    });
+  }
+
+  /** Replace a reservation's worst case with the actual cost. */
+  settle(id: string, a: { costUsd: number; fx: number; inputTokens: number; outputTokens: number; model?: string; scenarioId?: string; keyFp?: string }): void {
+    this.withLock(() => this.write({ kind: "llm", status: "settled", reservationId: id, costUsd: a.costUsd, costTwd: a.costUsd * a.fx, fx: a.fx, inputTokens: a.inputTokens, outputTokens: a.outputTokens, ...(a.model ? { model: a.model } : {}), ...(a.scenarioId ? { scenarioId: a.scenarioId } : {}), ...(a.keyFp ? { keyFp: a.keyFp } : {}) }));
+  }
+
+  append(e: Omit<SpendEntry, "ts">): void { this.withLock(() => this.write(e)); }
+
+  private write(e: Omit<SpendEntry, "ts">): void {
     appendFileSync(this.path, JSON.stringify(redactDeep({ ts: this.now().toISOString(), ...e })) + "\n");
   }
 }
