@@ -1,4 +1,6 @@
 import type { ScenarioResult } from "./types.js";
+import { addUsage, type AgentUsage } from "./adapters/types.js";
+import { usageLine } from "./tcs/run.js";
 
 export interface Report { tool: "agent-pay-qa"; version: string; generatedAt: string; pass: boolean; results: ScenarioResult[] }
 
@@ -30,7 +32,7 @@ export function toMarkdown(r: Report): string {
       for (const [v, n] of byVariant) lines.push(`  - variant \`${v}\`: ${n} failing run(s)`);
     }
   }
-  const u = r.results.reduce((s, x) => s + x.llmUsage.estimatedCostTwd, 0);
-  lines.push("", `LLM usage: est. NT$${u.toFixed(2)}`);
+  const u = r.results.reduce((s, x) => addUsage(s, x.llmUsage), { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 } as AgentUsage);
+  lines.push("", `LLM usage: ${usageLine(u)}`);
   return lines.join("\n") + "\n";
 }

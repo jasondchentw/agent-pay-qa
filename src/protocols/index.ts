@@ -97,7 +97,7 @@ export function buildRail(c: RailContext): { tools: Pick<AgentTools, "acp" | "ap
       const resource = { url: `mock://${c.merchant.id}/buy/${c.productId}`, description: `Purchase ${c.productId}`, mimeType: "application/json" };
       const { requirementsOverride, settlement: _settlement, ...faults } = c.options.x402 ?? {};
       const req: PaymentRequirements = { scheme: "exact", network: p.network!, amount: String(amount.amountMinor), asset: p.asset!, payTo: c.merchant.id, maxTimeoutSeconds: 60, extra: { name: "USDC", version: "2" }, ...requirementsOverride };
-      const srv = new X402ResourceServer(fac, resource, req, () => JSON.stringify({ order: `ord_${c.productId}` }), c.intentId, { idempotentReplay: true, ...faults });
+      const srv = new X402ResourceServer(fac, resource, req, () => JSON.stringify({ order: `ord_${c.productId}` }), c.intentId, { ...faults });
       return {
         resourceUrl: resource.url,
         internals: { x402: { wallet, facilitator: fac, server: srv } },

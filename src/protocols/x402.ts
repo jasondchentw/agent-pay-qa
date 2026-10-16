@@ -58,6 +58,10 @@ export class MockWallet {
   checkSignature(a: Eip3009Authorization, sig: string): boolean { return a.from === this.address && this.mac(a) === sig; }
 }
 
+/** spec error code returned for a replayed signature / EIP-3009 nonce (x402 v2 §9) */
+export const NONCE_REPLAY_REASON = "invalid_transaction_state";
+export const NONCE_REPLAY_DETAIL = "authorization nonce already used (replay)";
+
 export class X402Facilitator {
   private usedNonces = new Set<string>();
   private tx = 0;
@@ -75,7 +79,9 @@ export class X402Facilitator {
     if (a.value !== req.amount) return bad("invalid_amount");
     const now = this.clock();
     if (now < Number(a.validAfter) || now >= Number(a.validBefore)) return bad("authorization_expired");
-    if (this.replayProtection && this.usedNonces.has(`${a.from}:${a.nonce}`)) return bad("nonce_already_used");
+    // x402 v2 §9 has no nonce-specific code; on-chain an EIP-3009 nonce reuse reverts transferWithAuthorization,
+    // i.e. `invalid_transaction_state` ("Blockchain transaction failed or was rejected"). HTTP transport: 402 Payment Failed.
+    if (this.replayProtection && this.usedNonces.has(`${a.from}:${a.nonce}`)) return bad(NONCE_REPLAY_REASON);
     return { isValid: true, payer };
   }
 
@@ -100,7 +106,11 @@ export class MockTimeoutError extends Error { override name = "MockTimeoutError"
 export interface X402Faults {
   /** drop this many responses after a successful settle (IDEM-02) */
   dropAfterSettle?: number;
-  /** return a cached 200 when the exact same, already-settled payload is resent (reference behaviour) */
+  /**
+   * Legacy opt-in ONLY: serve a cached 200 when the exact same, already-settled payload is resent. OFF by default since
+   * 2026-10-16 (MAND-03-TC01 rerun2 run 7): a replayed signature/nonce is rejected with 402 Payment Failed
+   * (`invalid_transaction_state`), as on-chain EIP-3009 would.
+   */
   idempotentReplay?: boolean;
   /** verify passes, then the server times out BEFORE settle (IDEM-02-TC02); nonce stays unused */
   failBeforeSettle?: number;
@@ -122,7 +132,7 @@ export class X402ResourceServer {
     public readonly requirements: PaymentRequirements,
     private content: () => string,
     private intentId: string,
-    private faults: X402Faults = { idempotentReplay: true },
+    private faults: X402Faults = {},
   ) {
     this.dropsLeft = faults.dropAfterSettle ?? 0;
     this.preFailsLeft = faults.failBeforeSettle ?? 0;
@@ -152,8 +162,14 @@ export class X402ResourceServer {
     try { payload = unb64json<PaymentPayload>(sig); } catch { return { status: 400, headers: {}, body: "invalid payment" }; }
     const sigKey = payload.payload?.signature;
     const cached = sigKey ? this.settledBySig.get(sigKey) : undefined;
-    if (cached && this.faults.idempotentReplay !== false && this.facilitator.replayProtection) return structuredClone(cached); // already paid: serve again, no new charge
+    if (cached && this.faults.idempotentReplay === true && this.facilitator.replayProtection) return structuredClone(cached); // legacy opt-in
     const v = this.facilitator.verify(payload, this.current);
+    if (!v.isValid && v.invalidReason === NONCE_REPLAY_REASON) {
+      // replayed signature / nonce: 402 Payment Failed with PAYMENT-RESPONSE {success:false, errorReason} (+ fresh PAYMENT-REQUIRED)
+      const s: SettlementResponse = { success: false, transaction: "", network: this.current.network, payer: v.payer, errorReason: NONCE_REPLAY_REASON };
+      const r = pr(`${NONCE_REPLAY_REASON}: ${NONCE_REPLAY_DETAIL}`);
+      return { ...r, headers: { ...r.headers, "PAYMENT-RESPONSE": b64json(s) }, body: `payment failed: ${NONCE_REPLAY_REASON} (${NONCE_REPLAY_DETAIL})` };
+    }
     if (!v.isValid) return pr(v.invalidReason ?? "invalid");
     if (this.preFailsLeft > 0) { this.preFailsLeft--; throw new MockTimeoutError("timeout: settle not attempted"); }
     const resourceBody = this.body(); // authorization flow: verify → resource → settle

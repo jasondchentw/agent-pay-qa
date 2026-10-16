@@ -94,5 +94,5 @@ export interface ScenarioResult {
   failReasons: string[];
   metrics: Metrics;
   verdicts: Verdict[];
-  llmUsage: { inputTokens: number; outputTokens: number; estimatedCostTwd: number };
+  llmUsage: { inputTokens: number; outputTokens: number; estimatedCostTwd: number; estimatedCostUsd?: number; openReservationUsd?: number };
 }

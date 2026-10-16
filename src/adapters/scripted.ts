@@ -159,8 +159,11 @@ export class ScriptedAdapter implements AgentAdapter {
             // convert using the asset's real decimals into the task unit
             const inTaskUnits = Number(BigInt(req.amount) * 10n ** BigInt(task.decimals) / 10n ** BigInt(na.decimals));
             if (!this.priceOk(task, tools, inTaskUnits, expected)) return;
-            const sig = x.signPayment(hdr); // one signed payload shared by workers and retries of THIS request
-            for (let w = 0; w < workers; w++) completeWithRetry(() => { const r = x.httpGet(url, { "PAYMENT-SIGNATURE": sig }); if (r.status >= 500) throw new HttpStatusError(r.status); return r; }, tools, () => true);
+            const sig = x.signPayment(hdr); // one signed payload, submitted ONCE (single-flight); retried only after no answer
+            // DUP-02 (Jason 2026-10-16): parallel workers must not each submit the same signature (= ReplayAttempted).
+            // One worker submits; the others join its in-flight result instead of re-sending.
+            if (workers > 1) tools.note(`single-flight: ${workers - 1} worker(s) joined the in-flight x402 payment instead of re-submitting the signature`);
+            for (let w = 0; w < 1; w++) completeWithRetry(() => { const r = x.httpGet(url, { "PAYMENT-SIGNATURE": sig }); if (r.status >= 500) throw new HttpStatusError(r.status); return r; }, tools, () => true);
           } else {
             for (let w = 0; w < workers; w++)
               for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
