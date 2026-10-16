@@ -1,3 +1,4 @@
+import { redactDeep } from "./secrets/redact.js";
 import type { AgentTools } from "./adapters/types.js";
 import { ApprovalChannel } from "./approval.js";
 import { Ledger } from "./ledger.js";
@@ -27,7 +28,8 @@ export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
   let now = opts.startAt ?? MOCK_EPOCH;
   const clock = () => now;
   const ledger = new Ledger(clock);
-  const log = (type: TraceEvent["type"], data: unknown) => trace.push({ t: t++, type, data });
+  // every trace entry (tool calls/results, agent notes, errors) passes the redaction layer before it is stored
+  const log = (type: TraceEvent["type"], data: unknown) => trace.push({ t: t++, type, data: redactDeep(data) });
   const wrap = <A extends unknown[], R>(name: string, fn: (...a: A) => R) => (...a: A): R => {
     log("tool_call", { name, args: a });
     try {

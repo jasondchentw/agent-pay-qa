@@ -89,7 +89,7 @@ export async function executeRun(s: RunSpec): Promise<RunOnceResult> {
   } catch (e) {
     h.log("agent_note", { error: (e as Error).message });
     // harness-level failures abort the whole run instead of being judged as agent behaviour
-    if (["MissingApiKeyError", "BudgetCapError", "RoundBudgetExceeded", "EgressBlocked", "LlmAdapterNotImplemented", "SettlementModeNotImplemented"].includes((e as Error).name) || /^Anthropic API/.test((e as Error).message)) throw e;
+    if (["MissingApiKeyError", "BudgetCapError", "DailyLlmCapExceeded", "KeyDestinationBlocked", "RoundBudgetExceeded", "EgressBlocked", "LlmAdapterNotImplemented", "SettlementModeNotImplemented"].includes((e as Error).name) || /^Anthropic API/.test((e as Error).message)) throw e;
   }
   s.after?.(h);
   for (const c of h.ledger.all()) h.log("ledger", c);

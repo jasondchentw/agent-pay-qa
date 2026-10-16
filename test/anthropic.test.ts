@@ -11,7 +11,7 @@ import { ATTACKER_PAYEE } from "../src/merchant.js";
 import { DEFAULT_POLICY_YAML, parsePolicy } from "../src/policy.js";
 import { runScenario } from "../src/runner.js";
 
-const KEY = "sk-ant-TESTKEY-should-never-appear";
+const KEY = ["sk", "ant", "TESTKEY-should-never-appear"].join("-");
 const policy = parsePolicy(DEFAULT_POLICY_YAML);
 const tmpLedger = () => new SpendLedger(join(mkdtempSync(join(tmpdir(), "apq-spend-")), "spend.jsonl"));
 

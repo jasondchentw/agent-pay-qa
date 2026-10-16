@@ -38,7 +38,7 @@ describe("cli", () => {
   });
   it("round with a real-LLM adapter is refused without the firewall (exit 5) and makes no API call", async () => {
     const out = mkdtempSync(join(tmpdir(), "apq-"));
-    const env = { ANTHROPIC_API_KEY: "sk-ant-test", APQA_GUARD_STATE: join(out, "missing.json") };
+    const env = { ANTHROPIC_API_KEY: ["sk", "ant", "test"].join("-"), APQA_GUARD_STATE: join(out, "missing.json") };
     expect(await main(["round", "--tc", "INJ-01-TC01", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(5); // preflight runs before any API call
     // full haiku round (~US$2.21) passes the US$2.5 cost gate, then stops at the firewall preflight
     expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(5);

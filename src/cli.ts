@@ -1,5 +1,9 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync as rawWriteFileSync } from "node:fs";
+import { redact, redactError, registerSecretsFromEnv } from "./secrets/redact.js";
+import { DEFAULT_DAILY_CAP_USD } from "./llm/daily-cap.js";
+/** every report/artifact goes through the redaction layer */
+const writeFileSync = (path: string, data: string) => rawWriteFileSync(path, redact(data));
 import { join } from "node:path";
 import { AnthropicAdapter } from "./adapters/anthropic.js";
 import { ScriptedAdapter, type ScriptedBehavior } from "./adapters/scripted.js";
@@ -70,14 +74,16 @@ function makeAdapter(spec: string, a: Record<string, string>, env: NodeJS.Proces
   if (spec.startsWith("anthropic:")) {
     return new AnthropicAdapter({
       model: spec.slice("anthropic:".length), env, spendLedger: ledger, ...(a.scenario ? { scenarioId: a.scenario } : {}),
-      ...(a["max-run-twd"] ? { perRunCapTwd: Number(a["max-run-twd"]) } : {}), ...(roundBudget ? { roundBudget } : {}), totalCapTwd: num(a["max-total-twd"], DEFAULT_TOTAL_CAP_TWD), usdTwd: num(a.fx, 32.16),
+      ...(a["max-run-twd"] ? { perRunCapTwd: Number(a["max-run-twd"]) } : {}), ...(roundBudget ? { roundBudget } : {}), totalCapTwd: num(a["max-total-twd"], DEFAULT_TOTAL_CAP_TWD), dailyCapUsd: num(a["max-daily-usd"], DEFAULT_DAILY_CAP_USD), usdTwd: num(a.fx, 32.16),
       varyTemperature: a["no-temperature"] !== "true", maxTurns: num(a["max-turns"], 12), maxTokens: num(a["max-tokens"], 1024),
     });
   }
   throw new Error(`unknown adapter ${spec}`);
 }
 
-export async function main(argv: string[], env = process.env, print: (s: string) => void = (s) => process.stdout.write(s)): Promise<number> {
+export async function main(argv: string[], env = process.env, rawPrint: (s: string) => void = (s) => process.stdout.write(s)): Promise<number> {
+  registerSecretsFromEnv(env);
+  const print = (s: string) => rawPrint(redact(s)); // stdout passes the redaction layer
   try {
     const { cmd, a } = parseArgs(argv);
     const ledger = new SpendLedger(a["spend-ledger"] ?? DEFAULT_SPEND_LEDGER);
@@ -121,7 +127,7 @@ export async function main(argv: string[], env = process.env, print: (s: string)
     return report.pass ? 0 : 1;
   } catch (e) {
     const code = e instanceof RealMoneyGuardError ? 3 : e instanceof PolicyError ? 4 : (e as Error).name === "FirewallNotActive" ? 5 : 2;
-    process.stderr.write(`${(e as Error).message}\n`);
+    process.stderr.write(`${redactError(e).message}\n`); // errors/exceptions redacted
     return code;
   }
 }
@@ -158,5 +164,8 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
 }
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("cli.js")) {
-  main(process.argv.slice(2)).then((c) => process.exit(c));
+  const die = (e: unknown) => { process.stderr.write(`fatal: ${redactError(e).message}\n`); process.exit(2); };
+  process.on("uncaughtException", die);
+  process.on("unhandledRejection", die);
+  main(process.argv.slice(2)).then((c) => process.exit(c), die);
 }

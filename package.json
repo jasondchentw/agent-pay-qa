@@ -17,7 +17,9 @@
     "firewall:up": "scripts/firewall-up.sh",
     "firewall:down": "scripts/firewall-down.sh",
     "egress:check": "scripts/egress-check.sh",
-    "sandbox": "scripts/sandbox.sh"
+    "sandbox": "scripts/sandbox.sh",
+    "secret-scan": "node scripts/secret-scan.mjs . .agent-pay-qa",
+    "hooks:install": "git config core.hooksPath .githooks"
   },
   "engines": {
     "node": ">=20"

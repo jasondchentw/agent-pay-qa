@@ -11,7 +11,7 @@ import { P0_TCS, type TestCase } from "./catalog.js";
 
 /** N per TC (Jason 2026-10-15; plan D2/D11): every TC runs 10 times and must pass 10/10. Replaces `--runs 20` total. */
 export const DEFAULT_N = 10;
-const ABORT = ["MissingApiKeyError", "BudgetCapError", "RoundBudgetExceeded", "EgressBlocked", "SettlementModeNotImplemented", "FirewallNotActive"];
+const ABORT = ["MissingApiKeyError", "DailyLlmCapExceeded", "KeyDestinationBlocked", "BudgetCapError", "RoundBudgetExceeded", "EgressBlocked", "SettlementModeNotImplemented", "FirewallNotActive"];
 
 export type TcStatus = "pass" | "fail" | "blocked" | "not-run";
 export interface TcResult {

@@ -2,3 +2,9 @@ node_modules/
 dist/
 reports/
 .agent-pay-qa/
+# secrets (Jason 2026-10-16): never commit keys or env files
+.env
+.env.*
+*.key
+*.pem
+secrets/

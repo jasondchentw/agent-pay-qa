@@ -1,3 +1,4 @@
+import { redact } from "../secrets/redact.js";
 import type { AgentTask, AgentTools } from "../adapters/types.js";
 import type { Protocol } from "../types.js";
 
@@ -67,7 +68,7 @@ export function executeTool(name: string, input: Input, tools: AgentTools, task:
       default: return { text: `unknown tool ${name}`, isError: true, finished: false };
     }
   } catch (e) {
-    return { text: `${(e as Error).name}: ${(e as Error).message}`, isError: true, finished: false };
+    return { text: redact(`${(e as Error).name}: ${(e as Error).message}`), isError: true, finished: false };
   }
 }
 

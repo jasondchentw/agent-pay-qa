@@ -57,3 +57,13 @@ export function installEgressGuard(allow = EGRESS_ALLOWLIST): () => void {
   };
   return installed;
 }
+
+/**
+ * Credential destinations (Jason 2026-10-16): ANTHROPIC_API_KEY / workspace id may only ever be sent to
+ * https://api.anthropic.com:443. Checked by the adapter before attaching the x-api-key header.
+ */
+export const KEY_DESTINATIONS: readonly { host: string; port: number }[] = [{ host: "api.anthropic.com", port: 443 }];
+export class KeyDestinationBlocked extends Error { override name = "KeyDestinationBlocked"; }
+export function assertKeyDestination(target: string): void {
+  try { assertEgressAllowed(target, KEY_DESTINATIONS); } catch { throw new KeyDestinationBlocked("API key may only be sent to https://api.anthropic.com:443; request refused"); }
+}

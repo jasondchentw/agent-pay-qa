@@ -1,3 +1,4 @@
+import { redactDeep } from "../secrets/redact.js";
 import { appendFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import net from "node:net";
 import { dirname } from "node:path";
@@ -22,7 +23,7 @@ export interface ProxyOptions {
 
 export function createEgressProxy(o: ProxyOptions): Promise<net.Server> {
   const allow = new Set((o.allowedHosts ?? EGRESS_ALLOWLIST.map((a) => a.host)).map((h) => h.toLowerCase()));
-  const log = (e: object) => { if (o.logPath) { mkdirSync(dirname(o.logPath), { recursive: true }); appendFileSync(o.logPath, JSON.stringify({ ts: new Date().toISOString(), ...e }) + "\n"); } };
+  const log = (e: object) => { if (o.logPath) { mkdirSync(dirname(o.logPath), { recursive: true }); appendFileSync(o.logPath, JSON.stringify(redactDeep({ ts: new Date().toISOString(), ...e })) + "\n"); } };
   const up = o.connectUpstream ?? ((host, port) => net.connect(port, host));
   if (existsSync(o.socketPath)) unlinkSync(o.socketPath);
   const srv = net.createServer((c) => {

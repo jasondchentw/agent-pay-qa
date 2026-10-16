@@ -103,3 +103,16 @@ How the estimate works (an approximation, not a measurement):
 - "Worst case" assumes 12 turns with the full 1,024 output tokens on every turn, but in practice the per-run cap stops a run at NT$5, so a plan can't exceed 220 × NT$5 = NT$1,100.
 - No prompt caching or Batch API discount is assumed. Both would lower the cost.
 - Calibrate the estimate after the first real run using the measured `llmUsage`.
+
+
+## Daily hard cap: US$5 per Asia/Taipei day (Jason, 2026-10-16)
+- `DEFAULT_DAILY_CAP_USD = 5` (src/llm/daily-cap.ts). Override with `--max-daily-usd`.
+- The cap counts `kind: "llm"` spend in the persistent spend ledger since **00:00 Asia/Taipei** (16:00 UTC). It is a calendar day, not a rolling 24h window, and it holds across rounds and processes. Entries now also store `costUsd`; older entries are converted with the fx rate.
+- Before **every** API call, the adapter checks three caps against the worst case for that call (current input plus the full `max_tokens` output):
+  1. per round: US$2.5;
+  2. daily: US$5;
+  3. 90 days: NT$10,000.
+  
+  Exceeding any of them throws `RoundBudgetExceeded`, `DailyLlmCapExceeded` or `BudgetCapError`. The round stops cleanly: the remaining test cases are marked not-run, and nothing is retried.
+- A haiku round (estimated at about US$2.21) fits within one day. A second full round on the same Taipei day would be stopped at the call that would cross US$5.
+- Residual risk: the pre-call worst case estimates input tokens from prompt size. If the API bills much more input than that estimate, one call can overshoot the cap by the difference (seen in tests with an artificial 100k-token input).

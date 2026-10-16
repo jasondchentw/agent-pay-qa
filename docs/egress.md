@@ -57,3 +57,8 @@ Running it again when nothing is up is safe. A test checks the kill, the file re
 
 ## Note: Leonard's own guard is already running on the box
 `agent-pay-harness` has its own proxy running on the box (pid in `runs/egress-proxy.pid`, socket `/tmp/agent-pay-harness-egress.sock`, up since 2026-10-14 21:24). Its state file says `applied: true`. I did not touch it. Its teardown is `npm run firewall:down` in that repo.
+
+## Env scrubbing and credential destination (2026-10-16)
+- `npm run sandbox -- <cmd>` now runs `<cmd>` with `env -i` and an allowlist. Set `APQA_SANDBOX_ADAPTER=1` only for the agent-pay-qa CLI that hosts the LLM adapter; that is the only case where it receives `ANTHROPIC_API_KEY` and `ANTHROPIC_WORKSPACE_ID`. Example: `APQA_SANDBOX_ADAPTER=1 npm run sandbox -- node dist/cli.js round …`.
+- The proxy started by `firewall:up` gets no `ANTHROPIC_*` variables.
+- On top of the egress allowlist, `assertKeyDestination` refuses to attach the key to any URL other than `https://api.anthropic.com:443`. See docs/security.md.

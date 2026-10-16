@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Local pre-commit secret scan (install: npm run hooks:install). Blocks commits containing API keys.
+exec node "$(git rev-parse --show-toplevel)/scripts/secret-scan.mjs" --staged

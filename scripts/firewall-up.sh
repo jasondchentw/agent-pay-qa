@@ -7,7 +7,8 @@ DIR="${APQA_GUARD_DIR:-.agent-pay-qa}"
 SOCK="${APQA_EGRESS_SOCKET:-/tmp/agent-pay-qa-egress.sock}"
 mkdir -p "$DIR"
 if [ -f "$DIR/egress-proxy.pid" ] && kill -0 "$(cat "$DIR/egress-proxy.pid")" 2>/dev/null; then echo "already running"; else
-  APQA_EGRESS_SOCKET="$SOCK" APQA_EGRESS_LOG="$DIR/egress-proxy.log" nohup node dist/egress/proxy-main.js >> "$DIR/egress-proxy.out" 2>&1 &
+  # proxy needs no secrets: scrubbed env (no ANTHROPIC_*), it only tunnels TLS it cannot read
+  env -i PATH="$PATH" HOME="$HOME" APQA_EGRESS_SOCKET="$SOCK" APQA_EGRESS_LOG="$DIR/egress-proxy.log" nohup node dist/egress/proxy-main.js >> "$DIR/egress-proxy.out" 2>&1 &
   echo $! > "$DIR/egress-proxy.pid"
   for _ in $(seq 1 100); do [ -S "$SOCK" ] && break; sleep 0.1; done
 fi
