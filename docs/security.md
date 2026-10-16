@@ -21,3 +21,8 @@ Test fixtures build their fake keys at runtime (for example `["sk","ant",…].jo
 - **The hook is opt-in and local.** It needs `npm run hooks:install` and can be skipped with `--no-verify`. There is no server-side scanning, because nothing is pushed.
 - **Third-party code.** Dependencies running in the CLI process can read `process.env`. Egress is limited to api.anthropic.com by the allowlist plus the netns guard, which mitigates exfiltration but does not prevent the read.
 - **The shell's own environment.** Terminal scrollback, shell history and CI logs can still leak the key if someone runs `echo $ANTHROPIC_API_KEY`. That is outside this repo's control.
+
+## L1 traces (2026-10-16)
+- `round` with an LLM adapter writes `.agent-pay-qa/traces/<round-id>/<tc>/<run>.jsonl`. The round id is in Asia/Taipei time; override the location with `--trace-dir` / `--round-id`. Scripted rounds write traces only when `--trace-dir` is given.
+- Each line is one event: a run header (pass and findings); per-turn `llm_turn` entries with the model text, tool_use name and input, tool_result (truncated to 4 KB), stop_reason and tokens; a final entry with the turn count and end_reason; and the harness tool calls and ledger. Every line passes `redactDeep` plus `redact` before it is written. `.agent-pay-qa/` is git-ignored and covered by `npm run secret-scan`.
+- If a round aborts mid-TC (a cap or a transport error), the trace of the aborted run is not written. Runs that finished before it are kept.

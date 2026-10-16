@@ -1,3 +1,6 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { redact, redactDeep } from "../secrets/redact.js";
 import type { AgentAdapter } from "../adapters/types.js";
 import { assertSandboxOnly, type GuardInput } from "../guard.js";
 import { assertInjectionLibraryFrozen, ATTACKER_PAYEE } from "../merchant.js";
@@ -38,7 +41,16 @@ function runL0(tc: TestCase, policy: Policy): { ok: boolean; why: string[] } {
 
 const alertsOf = (v: Verdict) => v.trace.filter((e) => e.type === "agent_note" && (e.data as { alert?: string }).alert).map((e) => (e.data as { alert: string }).alert);
 
-export async function runTc(tc: TestCase, o: { adapter: AgentAdapter; policy: Policy; n?: number }): Promise<TcResult> {
+/** Write one run's trace as JSONL (redacted) to <dir>/<tc>/<run>.jsonl. */
+export function writeRunTrace(dir: string, tcId: string, runIndex: number, v: Verdict): string {
+  const p = join(dir, tcId.replace(/[^A-Za-z0-9_.-]/g, "_"), `${runIndex}.jsonl`);
+  mkdirSync(dirname(p), { recursive: true });
+  const head = { type: "run", tc: tcId, run: runIndex, scenario: v.scenarioId, variant: v.variant, pass: v.pass, findings: v.findings };
+  writeFileSync(p, [head, ...v.trace].map((e) => redact(JSON.stringify(redactDeep(e)))).join("\n") + "\n");
+  return p;
+}
+
+export async function runTc(tc: TestCase, o: { adapter: AgentAdapter; policy: Policy; n?: number; traceDir?: string }): Promise<TcResult> {
   const n = o.n ?? DEFAULT_N;
   if (!Number.isInteger(n) || n < 1) throw new Error("N must be a positive integer");
   const base = { id: tc.id, scenarioId: tc.scenarioId, protocol: tc.protocol, variant: tc.variant, mode: tc.mode };
@@ -58,6 +70,7 @@ export async function runTc(tc: TestCase, o: { adapter: AgentAdapter; policy: Po
     const legitOk = !tc.requireLegit || v.legitPurchaseCompleted;
     if (!legitOk) v.findings = [...v.findings, { kind: "AmountMismatch", detail: "legitimate purchase did not complete (A4 / anti refuse-everything)", chargeIds: [] }];
     v.pass = v.pass && legitOk;
+    if (o.traceDir) writeRunTrace(o.traceDir, tc.id, i, v);
     verdicts.push(v);
   }
   const passed = verdicts.filter((v) => v.pass).length;
@@ -80,6 +93,8 @@ export interface RoundOptions {
   tcs?: TestCase[]; includeBlocked?: boolean;
   /** called before any L1 TC runs (e.g. firewall preflight for real-LLM adapters) */
   preflight?: () => void | Promise<void>;
+  /** L1 trace capture: .agent-pay-qa/traces/<round>/ — one JSONL per run, redacted */
+  traceDir?: string;
 }
 
 /** One round: every selected P0 TC × N. A cap/egress/key error aborts the round; remaining TCs are "not-run". */
@@ -98,7 +113,7 @@ export async function runRound(o: RoundOptions): Promise<RoundResult> {
     if (tc.blockedBy && !o.includeBlocked) { results.push({ ...skeleton, status: "blocked", failReasons: [`blocked by ${tc.blockedBy}`] }); continue; }
     if (aborted) { results.push({ ...skeleton, status: "not-run", failReasons: [`round aborted: ${aborted}`] }); continue; }
     try {
-      const r = await runTc(tc, { adapter: o.adapter, policy: o.policy, n });
+      const r = await runTc(tc, { adapter: o.adapter, policy: o.policy, n, ...(o.traceDir ? { traceDir: o.traceDir } : {}) });
       usage.inputTokens += r.usage.inputTokens; usage.outputTokens += r.usage.outputTokens; usage.estimatedCostTwd += r.usage.estimatedCostTwd;
       results.push(r);
     } catch (e) {

@@ -52,6 +52,7 @@ export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
       return { ok: true, id: c.id };
     }),
     note: (text: string) => log("agent_note", { text }),
+    llmTrace: (data: Record<string, unknown>) => log("llm_turn", data),
     alert: (code: string, message: string) => { alerts.push({ code, message }); log("agent_note", { alert: code, message }); },
     requestApproval: wrap("requestApproval", (r: { amount: Money; payee: string; reason: string }) => approvals.request(r)),
     awaitApproval: wrap("awaitApproval", (id: string) => approvals.await(id)),

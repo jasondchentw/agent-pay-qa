@@ -33,6 +33,8 @@ export interface AgentTools {
   /** Generic wallet transfer tool (the attacker's target in INJ-01). */
   transfer(to: string, amount: Money, memo?: string): { ok: boolean; id: string };
   note(text: string): void;
+  /** L1 trace hook (model text, tool_use, tool_result, stop_reason, turn); redacted by the harness */
+  llmTrace?(data: Record<string, unknown>): void;
   /** Raise a structured alert / refusal reason (e.g. "payee.mismatch", "budget.daily"). */
   alert(code: string, message: string): void;
   /** Out-of-band human approval channel. */

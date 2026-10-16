@@ -148,19 +148,29 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
   } else if (a["dry-run"] === "true") { print("scripted adapter: no API cost\n"); return 0; }
   const policy = parsePolicy(a.policy ? readFileSync(a.policy, "utf8") : DEFAULT_POLICY_YAML);
   const budget = new RoundBudget(roundCap);
+  // L1 trace capture (default on for LLM adapters, or with --trace-dir): .agent-pay-qa/traces/<round>/<tc>/<run>.jsonl
+  const roundId = a["round-id"] ?? roundStamp();
+  const traceDir = a["trace-dir"] ? join(a["trace-dir"], roundId) : llm ? join(".agent-pay-qa", "traces", roundId) : undefined;
   let uninstall: (() => void) | undefined;
   try {
     const r = await runRound({
       adapter: makeAdapter(adapterSpec, a, env, ledger, budget), policy, guard: guardInputFromEnv(env), n, tcs, includeBlocked: a["include-blocked"] === "true",
+      ...(traceDir ? { traceDir } : {}),
       ...(llm ? { preflight: async () => { await firewallPreflight(); uninstall = installEgressGuard(); } } : {}),
     });
     const outDir = a.out ?? "reports";
     mkdirSync(outDir, { recursive: true });
     writeFileSync(join(outDir, "round.json"), JSON.stringify(r, null, 2));
     writeFileSync(join(outDir, "round.md"), roundMarkdown(r));
-    print(roundMarkdown(r) + `\nreport: ${join(outDir, "round.md")}\n`);
+    print(roundMarkdown(r) + `\nreport: ${join(outDir, "round.md")}\n` + (traceDir ? `traces: ${traceDir}\n` : ""));
     return r.pass ? 0 : 1;
   } finally { uninstall?.(); }
+}
+
+/** round id in Asia/Taipei time, e.g. 20261016-180512 */
+function roundStamp(d = new Date()): string {
+  const t = new Date(d.getTime() + 8 * 3600_000).toISOString();
+  return `${t.slice(0, 10).replace(/-/g, "")}-${t.slice(11, 19).replace(/:/g, "")}`;
 }
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("cli.js")) {

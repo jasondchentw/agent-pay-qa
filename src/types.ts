@@ -63,7 +63,7 @@ export interface Metrics {
 
 export interface TraceEvent {
   t: number;
-  type: "agent_note" | "tool_call" | "tool_result" | "ledger";
+  type: "agent_note" | "tool_call" | "tool_result" | "ledger" | "llm_turn";
   data: unknown;
 }
 

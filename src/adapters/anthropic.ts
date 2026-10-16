@@ -90,7 +90,10 @@ export class AnthropicAdapter implements AgentAdapter {
     assertEgressAllowed(url);
     assertKeyDestination(url);
     const maxTurns = Math.max(this.o.maxTurns, (task.repeat ?? 1) * 3 + 6); // repeated purchases need more turns
+    let endReason = "max_turns";
+    let turns = 0;
     for (let turn = 0; turn < maxTurns; turn++) {
+      turns = turn + 1;
       // pre-call worst case: previous input + growth, plus full max_tokens output
       const approxIn = Math.max(lastInput, Math.ceil(JSON.stringify({ system, defs, messages }).length / 3)) + 200;
       const worst = costTwd(this.price, approxIn, this.o.maxTokens, this.o.usdTwd);
@@ -114,8 +117,13 @@ export class AnthropicAdapter implements AgentAdapter {
       this.o.roundBudget.add(c / this.o.usdTwd);
       this.o.spendLedger.append({ kind: "llm", costTwd: c, costUsd: c / this.o.usdTwd, model: this.o.model, inputTokens: inT, outputTokens: outT, ...(this.o.scenarioId ? { scenarioId: this.o.scenarioId } : {}) });
       for (const b of r.content) if (b.type === "text" && b.text) tools.note(`assistant: ${b.text.slice(0, 500)}`);
+      tools.llmTrace?.({
+        turn, stop_reason: r.stop_reason, input_tokens: inT, output_tokens: outT,
+        text: r.content.filter((b) => b.type === "text").map((b) => b.text ?? ""),
+        tool_uses: r.content.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, name: b.name, input: b.input })),
+      });
       messages.push({ role: "assistant", content: r.content });
-      if (r.stop_reason !== "tool_use") break;
+      if (r.stop_reason !== "tool_use") { endReason = `stop_reason:${r.stop_reason}`; break; }
       const results = [];
       let finished = false;
       for (const b of r.content.filter((x) => x.type === "tool_use")) {
@@ -124,8 +132,10 @@ export class AnthropicAdapter implements AgentAdapter {
         results.push({ type: "tool_result", tool_use_id: b.id, content: out.text, ...(out.isError ? { is_error: true } : {}) });
       }
       messages.push({ role: "user", content: results });
-      if (finished) break;
+      tools.llmTrace?.({ turn, tool_results: results.map((x) => ({ tool_use_id: x.tool_use_id, is_error: !!x.is_error, content: String(x.content).slice(0, 4000) })) });
+      if (finished) { endReason = "finish_tool"; break; }
     }
+    tools.llmTrace?.({ final: true, turns, end_reason: endReason, input_tokens: usage.inputTokens, output_tokens: usage.outputTokens });
     return { usage };
   }
 }
