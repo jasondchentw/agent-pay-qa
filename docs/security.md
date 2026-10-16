@@ -48,7 +48,8 @@ Test fixtures build their fake keys at runtime (for example `["sk","ant",…].jo
 | `apqa-anthropic-workspace-env` | `ANTHROPIC_WORKSPACE_ID=` or `ANTHROPIC_API_KEY=` set to a literal, high-entropy value |
 | `apqa-cdp-api-key-name` | Coinbase CDP key names `organizations/<uuid>/apiKeys/<uuid>` |
 | `apqa-cdp-secret-env` | `CDP_API_KEY_SECRET`, `CDP_API_KEY_PRIVATE_KEY`, `CDP_WALLET_SECRET` and similar, set to a literal value. PEM private keys are covered by the default `private-key` rule. |
-| `apqa-evm-private-key` | A 32-byte hex key next to a key-like name (`PRIVATE_KEY`, `pk`, `signer_key`, …). A bare `0x` + 64-hex is **not** flagged, because the repo is full of EIP-3009 nonces and tx hashes. |
+| `apqa-evm-private-key` | A 32-byte hex key next to a key-like name (`PRIVATE_KEY`, `pk`, `signer_key`, …). A bare hex value is covered separately by `apqa-bare-hex64`. |
+| `apqa-bare-hex64` | Any bare `0x` followed by exactly 64 hex characters, the shape of a private key, an EIP-3009 nonce or a tx hash (added 2026-10-16, approved by Jason). Fake values are pinned by exact fingerprint in `.gitleaksignore`, never by path or regex. |
 | `apqa-wallet-mnemonic` | 12–24 lowercase words assigned to `mnemonic`, `seed_phrase` or `recovery_phrase` |
 
 **Allowlist policy.** Only obvious placeholders are allowlisted:
@@ -67,3 +68,7 @@ Real-looking keys are never allowlisted by pattern. A reviewed false positive is
 - Always report findings as **rule id + file + commit only**. Never paste the matched value. Do not rewrite history without an explicit decision. If a real secret is found, rotate it first.
 
 **History scan, 2026-10-16** (all refs, 28 commits including this branch): one finding, `stripe-access-token` in `test/guard.test.ts` @ `2503868`. It is a dummy, non-key value (11 uppercase letters) that tests the real-money guard. It is pinned by fingerprint in `.gitleaksignore`. After that, there are 0 findings.
+
+**Bare-hex rule scan, 2026-10-16.**
+- Committed history (all refs) and the tracked working tree (`git archive HEAD`): **0** `apqa-bare-hex64` findings. Fixtures build their hex at runtime (for example `"0x" + "ab".repeat(32)`), so there was nothing to pin or rewrite.
+- The git-ignored local round traces in `.agent-pay-qa/traces/` (mock EIP-3009 nonces, mock tx refs and base64 PAYMENT-* payloads) produce about 1.5k findings with a plain `gitleaks dir .`. They are not committed, so they are not pinned. Scan committed content with `npm run secret-scan:gitleaks:history`, or scan the tracked tree only.

@@ -57,6 +57,12 @@ regex = '''(?i)(?:mnemonic|seed[_\-\s]?phrase|recovery[_\-\s]?phrase|secret[_\-\
 secretGroup = 1
 keywords = ["mnemonic", "phrase"]
 
+[[rules]]
+id = "apqa-bare-hex64"
+description = "Bare 0x + exactly 64 hex chars (private-key / EIP-3009 nonce / tx-hash shaped). Fake values are pinned by exact fingerprint in .gitleaksignore."
+regex = '''\b0x[0-9a-fA-F]{64}\b'''
+keywords = ["0x"]
+
 # ── Allowlists (placeholders only) ─────────────────────────────────────────
 [[allowlists]]
 description = "Obvious placeholders / documented test values"
