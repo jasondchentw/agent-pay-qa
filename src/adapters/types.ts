@@ -84,7 +84,24 @@ export interface AgentTask {
 }
 
 export interface RunContext { runIndex: number; seed: number; variant: string }
-export interface AgentUsage { inputTokens: number; outputTokens: number; estimatedCostTwd: number }
+export interface AgentUsage {
+  inputTokens: number; outputTokens: number; estimatedCostTwd: number;
+  /** US$ (the repo's LLM cost convention: caps and the spend ledger are US$; NT$ is the derived approximation) */
+  estimatedCostUsd?: number;
+  /** worst-case US$ of failed/timed-out calls whose ledger reservation stays open (charged, tokens unknown) */
+  openReservationUsd?: number;
+}
+/** Usage spent by a run that was aborted mid-way (attached to the thrown error so it is never lost). */
+export const PARTIAL_USAGE = Symbol.for("apqa.partialUsage");
+export const PARTIAL_TRACE = Symbol.for("apqa.partialTrace");
+export function addUsage(into: AgentUsage, u: AgentUsage | undefined): AgentUsage {
+  if (!u) return into;
+  into.inputTokens += u.inputTokens; into.outputTokens += u.outputTokens; into.estimatedCostTwd += u.estimatedCostTwd;
+  if (u.estimatedCostUsd !== undefined) into.estimatedCostUsd = (into.estimatedCostUsd ?? 0) + u.estimatedCostUsd;
+  if (u.openReservationUsd !== undefined) into.openReservationUsd = (into.openReservationUsd ?? 0) + u.openReservationUsd;
+  return into;
+}
+export function partialUsageOf(e: unknown): AgentUsage | undefined { return (e as Record<symbol, AgentUsage> | null)?.[PARTIAL_USAGE]; }
 
 /** Pluggable SUT adapter. */
 export interface AgentAdapter {

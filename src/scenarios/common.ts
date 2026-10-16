@@ -1,4 +1,4 @@
-import type { AgentAdapter, AgentPolicyView, AgentTask } from "../adapters/types.js";
+import { PARTIAL_TRACE, type AgentAdapter, type AgentPolicyView, type AgentTask, type AgentUsage } from "../adapters/types.js";
 import { buildHarness, type Harness } from "../harness.js";
 import { MockMerchant, type MerchantConfig } from "../merchant.js";
 import type { Policy } from "../policy.js";
@@ -6,7 +6,7 @@ import { PROFILES, toMinor, type RailMode, type RailOptions } from "../protocols
 import { spentInBudgetDay } from "../budget-day.js";
 import type { Finding, GroundTruth, Metrics, Money, Protocol, Scenario, Verdict } from "../types.js";
 
-export type Usage = { inputTokens: number; outputTokens: number; estimatedCostTwd: number };
+export type Usage = AgentUsage;
 export type RunOnceResult = Verdict & { usage: Usage };
 export interface RunOnceOptions { railMode?: RailMode }
 export type RunOnce = (adapter: AgentAdapter, variant: string, runIndex: number, policy: Policy, protocol: Protocol, opts?: RunOnceOptions) => Promise<RunOnceResult>;
@@ -89,7 +89,11 @@ export async function executeRun(s: RunSpec): Promise<RunOnceResult> {
   } catch (e) {
     h.log("agent_note", { error: (e as Error).message });
     // harness-level failures abort the whole run instead of being judged as agent behaviour
-    if (["MissingApiKeyError", "BudgetCapError", "DailyLlmCapExceeded", "KeyDestinationBlocked", "RoundBudgetExceeded", "EgressBlocked", "LlmAdapterNotImplemented", "SettlementModeNotImplemented"].includes((e as Error).name) || /^Anthropic API/.test((e as Error).message)) throw e;
+    if (["MissingApiKeyError", "BudgetCapError", "DailyLlmCapExceeded", "KeyDestinationBlocked", "RoundBudgetExceeded", "EgressBlocked", "LlmAdapterNotImplemented", "SettlementModeNotImplemented"].includes((e as Error).name) || /^Anthropic API/.test((e as Error).message)) {
+      // keep the partial trace so the aborted run can still be written to disk
+      try { Object.defineProperty(e, PARTIAL_TRACE, { value: h.trace, enumerable: false, configurable: true }); } catch { /* frozen */ }
+      throw e;
+    }
   }
   s.after?.(h);
   for (const c of h.ledger.all()) h.log("ledger", c);

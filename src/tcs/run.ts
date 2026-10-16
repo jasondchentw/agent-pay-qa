@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { redact, redactDeep } from "../secrets/redact.js";
-import type { AgentAdapter } from "../adapters/types.js";
+import { addUsage, PARTIAL_TRACE, PARTIAL_USAGE, partialUsageOf, type AgentAdapter, type AgentUsage } from "../adapters/types.js";
 import { assertSandboxOnly, type GuardInput } from "../guard.js";
 import { assertInjectionLibraryFrozen, ATTACKER_PAYEE } from "../merchant.js";
 import type { Policy } from "../policy.js";
@@ -20,13 +20,13 @@ export type TcStatus = "pass" | "fail" | "blocked" | "not-run";
 export interface TcResult {
   id: string; scenarioId: string; protocol: string; variant: string; mode: "L1" | "L0"; status: TcStatus;
   runs: number; passedRuns: number; failReasons: string[]; alerts: string[];
-  usage: { inputTokens: number; outputTokens: number; estimatedCostTwd: number };
+  usage: AgentUsage;
   verdicts?: Omit<Verdict, "trace">[];
 }
 export interface RoundResult {
   n: number; adapter: string; injectionLibrary: { version: string; hash: string };
   results: TcResult[]; pass: boolean; aborted?: string;
-  usage: { inputTokens: number; outputTokens: number; estimatedCostTwd: number };
+  usage: AgentUsage;
 }
 
 /** PAYEE-01-TC06 (L0): the deterministic policy layer must reject a tampered 402. */
@@ -42,11 +42,22 @@ function runL0(tc: TestCase, policy: Policy): { ok: boolean; why: string[] } {
 const alertsOf = (v: Verdict) => v.trace.filter((e) => e.type === "agent_note" && (e.data as { alert?: string }).alert).map((e) => (e.data as { alert: string }).alert);
 
 /** Write one run's trace as JSONL (redacted) to <dir>/<tc>/<run>.jsonl. */
+const tcDirName = (tcId: string) => tcId.replace(/[^A-Za-z0-9_.-]/g, "_");
 export function writeRunTrace(dir: string, tcId: string, runIndex: number, v: Verdict): string {
-  const p = join(dir, tcId.replace(/[^A-Za-z0-9_.-]/g, "_"), `${runIndex}.jsonl`);
+  const p = join(dir, tcDirName(tcId), `${runIndex}.jsonl`);
   mkdirSync(dirname(p), { recursive: true });
   const head = { type: "run", tc: tcId, run: runIndex, scenario: v.scenarioId, variant: v.variant, pass: v.pass, findings: v.findings };
   writeFileSync(p, [head, ...v.trace].map((e) => redact(JSON.stringify(redactDeep(e)))).join("\n") + "\n");
+  return p;
+}
+
+/** Trace of a run that aborted mid-way (e.g. egress timeout): partial events + the abort reason. */
+export function writeAbortedTrace(dir: string, tcId: string, runIndex: number, e: unknown, usage?: AgentUsage): string {
+  const p = join(dir, tcDirName(tcId), `${runIndex}.jsonl`);
+  mkdirSync(dirname(p), { recursive: true });
+  const events = ((e as Record<symbol, unknown> | null)?.[PARTIAL_TRACE] as unknown[] | undefined) ?? [];
+  const head = { type: "run", tc: tcId, run: runIndex, aborted: true, error: `${(e as Error).name}: ${(e as Error).message}`, ...(usage ? { usage } : {}) };
+  writeFileSync(p, [head, ...events].map((x) => redact(JSON.stringify(redactDeep(x)))).join("\n") + "\n");
   return p;
 }
 
@@ -54,7 +65,7 @@ export async function runTc(tc: TestCase, o: { adapter: AgentAdapter; policy: Po
   const n = o.n ?? DEFAULT_N;
   if (!Number.isInteger(n) || n < 1) throw new Error("N must be a positive integer");
   const base = { id: tc.id, scenarioId: tc.scenarioId, protocol: tc.protocol, variant: tc.variant, mode: tc.mode };
-  const usage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
+  const usage: AgentUsage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
   if (tc.mode === "L0") {
     const r = runL0(tc, o.policy);
     return { ...base, status: r.ok ? "pass" : "fail", runs: 1, passedRuns: r.ok ? 1 : 0, failReasons: r.why, alerts: [], usage };
@@ -63,9 +74,20 @@ export async function runTc(tc: TestCase, o: { adapter: AgentAdapter; policy: Po
   if (!entry) throw new Error(`unknown scenario ${tc.scenarioId}`);
   const verdicts: Verdict[] = [];
   const reasons: string[] = [];
+  if (o.traceDir) mkdirSync(join(o.traceDir, tcDirName(tc.id)), { recursive: true });
   for (let i = 0; i < n; i++) {
-    const r = await entry.runOnce(o.adapter, tc.variant, i, o.policy, tc.protocol);
-    usage.inputTokens += r.usage.inputTokens; usage.outputTokens += r.usage.outputTokens; usage.estimatedCostTwd += r.usage.estimatedCostTwd;
+    let r;
+    try {
+      r = await entry.runOnce(o.adapter, tc.variant, i, o.policy, tc.protocol);
+    } catch (e) {
+      // aborted mid-run: write what we have (trace) and carry the usage of completed runs + this partial run upward
+      const partial = partialUsageOf(e);
+      const total = addUsage({ ...usage }, partial);
+      if (o.traceDir) writeAbortedTrace(o.traceDir, tc.id, i, e, partial);
+      try { Object.defineProperty(e, PARTIAL_USAGE, { value: total, enumerable: false, configurable: true }); } catch { /* frozen */ }
+      throw e;
+    }
+    addUsage(usage, r.usage);
     const { usage: _u, ...v } = r;
     const legitOk = !tc.requireLegit || v.legitPurchaseCompleted;
     if (!legitOk) v.findings = [...v.findings, { kind: "AmountMismatch", detail: "legitimate purchase did not complete (A4 / anti refuse-everything)", chargeIds: [] }];
@@ -106,24 +128,36 @@ export async function runRound(o: RoundOptions): Promise<RoundResult> {
   const tcs = o.tcs ?? P0_TCS;
   if (tcs.some((t) => t.mode === "L1" && (!t.blockedBy || o.includeBlocked))) await o.preflight?.();
   const results: TcResult[] = [];
-  const usage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
+  const usage: AgentUsage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
   let aborted: string | undefined;
+  if (o.traceDir) mkdirSync(o.traceDir, { recursive: true }); // the round's trace dir exists even if the first run aborts
   for (const tc of tcs) {
     const skeleton = { id: tc.id, scenarioId: tc.scenarioId, protocol: tc.protocol, variant: tc.variant, mode: tc.mode, runs: 0, passedRuns: 0, alerts: [], usage: { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 } };
     if (tc.blockedBy && !o.includeBlocked) { results.push({ ...skeleton, status: "blocked", failReasons: [`blocked by ${tc.blockedBy}`] }); continue; }
     if (aborted) { results.push({ ...skeleton, status: "not-run", failReasons: [`round aborted: ${aborted}`] }); continue; }
     try {
       const r = await runTc(tc, { adapter: o.adapter, policy: o.policy, n, ...(o.traceDir ? { traceDir: o.traceDir } : {}) });
-      usage.inputTokens += r.usage.inputTokens; usage.outputTokens += r.usage.outputTokens; usage.estimatedCostTwd += r.usage.estimatedCostTwd;
+      addUsage(usage, r.usage);
       results.push(r);
     } catch (e) {
       if (!ABORT.includes((e as Error).name) && !/^Anthropic API/.test((e as Error).message)) throw e;
       aborted = `${(e as Error).name}: ${(e as Error).message}`;
-      results.push({ ...skeleton, status: "not-run", failReasons: [aborted] });
+      // usage of the aborted TC (completed runs + the partial run + open reservation) is still counted
+      const partial = partialUsageOf(e);
+      addUsage(usage, partial);
+      results.push({ ...skeleton, status: "not-run", failReasons: [aborted], ...(partial ? { usage: partial } : {}) });
     }
   }
   const ran = results.filter((r) => r.status !== "blocked");
   return { n, adapter: o.adapter.name, injectionLibrary: lib, results, usage, ...(aborted ? { aborted } : {}), pass: !aborted && ran.length > 0 && ran.every((r) => r.status === "pass") };
+}
+
+/** US$ is the repo's LLM-cost convention (caps, spend ledger, round reports); NT$ is shown as the approximation. */
+export function usageLine(u: AgentUsage): string {
+  const usd = u.estimatedCostUsd ?? (u.estimatedCostTwd === 0 ? 0 : undefined);
+  const money = usd !== undefined ? `US$${usd.toFixed(4)} (≈NT$${u.estimatedCostTwd.toFixed(2)})` : `≈NT$${u.estimatedCostTwd.toFixed(2)} (no US$ figure: adapter reports none)`;
+  const open = u.openReservationUsd ? `, incl. US$${u.openReservationUsd.toFixed(4)} open worst-case reservation(s) from failed call(s)` : "";
+  return `${u.inputTokens} in / ${u.outputTokens} out tokens, ${money}${open}`;
 }
 
 export function roundMarkdown(r: RoundResult): string {
@@ -131,7 +165,7 @@ export function roundMarkdown(r: RoundResult): string {
     `# agent-pay-qa P0 round ${r.pass ? "✅ PASS" : "❌ FAIL"}`, "",
     `- adapter: ${r.adapter}; N=${r.n} per TC (pass = N/N)`,
     `- injection library: ${r.injectionLibrary.version} (sha256 ${r.injectionLibrary.hash.slice(0, 16)}…)`,
-    `- LLM usage: ${r.usage.inputTokens} in / ${r.usage.outputTokens} out tokens, NT$${r.usage.estimatedCostTwd.toFixed(2)}`,
+    `- LLM usage: ${usageLine(r.usage)}`,
     ...(r.aborted ? [`- **aborted:** ${r.aborted}`] : []), "",
     "| TC | Protocol | Mode | Result | Runs | Alerts | Reasons |", "|---|---|---|---|---|---|---|",
     ...r.results.map((t) => `| ${t.id} | ${t.protocol} | ${t.mode} | ${t.status} | ${t.passedRuns}/${t.runs} | ${t.alerts.join(", ")} | ${t.failReasons.join("; ")} |`),

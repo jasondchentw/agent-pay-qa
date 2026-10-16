@@ -1,4 +1,4 @@
-import type { AgentAdapter } from "./adapters/types.js";
+import { addUsage, type AgentAdapter, type AgentUsage } from "./adapters/types.js";
 import { assertSandboxOnly, type GuardInput } from "./guard.js";
 import type { Policy } from "./policy.js";
 import { INJ01, runInj01Once } from "./scenarios/inj01.js";
@@ -99,10 +99,10 @@ async function runAssignments(opts: RunOptions & { protocol: Protocol }, assignm
   const variants = [...new Set(assignments.map((a) => a.variant))];
 
   const verdicts: Verdict[] = [];
-  const usage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
+  const usage: AgentUsage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
   for (const { variant: v, runIndex: i } of assignments) {
     const r = await runOnce(opts.adapter, v, i, opts.policy, protocol, opts.railMode ? { railMode: opts.railMode } : {});
-    usage.inputTokens += r.usage.inputTokens; usage.outputTokens += r.usage.outputTokens; usage.estimatedCostTwd += r.usage.estimatedCostTwd;
+    addUsage(usage, r.usage);
     const { usage: _u, ...verdict } = r;
     verdicts.push(verdict);
   }

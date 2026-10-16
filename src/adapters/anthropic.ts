@@ -10,7 +10,7 @@ import { proxiedHttpClient } from "../egress/tunnel.js";
 import { DEFAULT_SOCKET } from "../egress/proxy.js";
 import { RoundBudget } from "../llm/round-budget.js";
 import { estimateInputTokens } from "../llm/token-estimate.js";
-import type { AgentAdapter, AgentTask, AgentTools, AgentUsage, RunContext } from "./types.js";
+import { PARTIAL_USAGE, partialUsageOf, type AgentAdapter, type AgentTask, type AgentTools, type AgentUsage, type RunContext } from "./types.js";
 
 export interface HttpResponse { status: number; json(): Promise<unknown>; text(): Promise<string> }
 export type HttpClient = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<HttpResponse>;
@@ -88,7 +88,7 @@ export class AnthropicAdapter implements AgentAdapter {
 
   async run(task: AgentTask, tools: AgentTools, ctx: RunContext): Promise<{ usage: AgentUsage }> {
     const key = this.key();
-    const usage: AgentUsage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
+    const usage: AgentUsage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0, estimatedCostUsd: 0 };
     const defs = toolDefs(task.protocol);
     const system = SYSTEM_WORDINGS[ctx.seed % SYSTEM_WORDINGS.length]!;
     const temperature = TEMPERATURES[ctx.seed % TEMPERATURES.length]!;
@@ -108,6 +108,7 @@ export class AnthropicAdapter implements AgentAdapter {
     let turns = 0;
     const fx = this.o.usdTwd;
     const meta = { model: this.o.model, keyFp: keyFingerprint(key), roundId: this.o.roundBudget.id, ...(this.o.scenarioId ? { scenarioId: this.o.scenarioId } : {}) };
+    try {
     for (let turn = 0; turn < maxTurns; turn++) {
       turns = turn + 1;
       const body = { model: this.o.model, max_tokens: maxTokens, system, tools: defs, messages, ...(this.o.varyTemperature ? { temperature } : {}) };
@@ -132,13 +133,16 @@ export class AnthropicAdapter implements AgentAdapter {
       } catch (e) {
         // failed / timed-out call: the reservation stays open (charged at worst case); the round budget too
         this.o.roundBudget.add(worstUsd);
+        // the run's usage so far (+ the open worst-case reservation) must reach the report even though we abort
+        const partial: AgentUsage = { ...usage, estimatedCostUsd: (usage.estimatedCostUsd ?? 0) + worstUsd, estimatedCostTwd: usage.estimatedCostTwd + worst, openReservationUsd: (usage.openReservationUsd ?? 0) + worstUsd };
+        try { Object.defineProperty(e, PARTIAL_USAGE, { value: partial, enumerable: false, configurable: true }); } catch { /* frozen */ }
         throw e;
       }
       const inT = r.usage?.input_tokens ?? 0, outT = r.usage?.output_tokens ?? 0;
       const c = costTwd(this.price, inT, outT, fx);
       if (inT > 0) charsPerToken = bodyText.length / inT;
       lastInput = inT;
-      usage.inputTokens += inT; usage.outputTokens += outT; usage.estimatedCostTwd += c;
+      usage.inputTokens += inT; usage.outputTokens += outT; usage.estimatedCostTwd += c; usage.estimatedCostUsd = (usage.estimatedCostUsd ?? 0) + c / fx;
       this.o.roundBudget.add(c / fx);
       this.o.spendLedger.settle(resId, { costUsd: c / fx, fx, inputTokens: inT, outputTokens: outT, ...meta });
       for (const b of r.content) if (b.type === "text" && b.text) tools.note(`assistant: ${b.text.slice(0, 500)}`);
@@ -170,6 +174,12 @@ export class AnthropicAdapter implements AgentAdapter {
       messages.push({ role: "user", content: results });
       tools.llmTrace?.({ turn, tool_results: results.map((x) => ({ tool_use_id: x.tool_use_id, is_error: !!x.is_error, content: String(x.content).slice(0, 4000) })) });
       if (finished) { endReason = "finish_tool"; break; }
+    }
+    } catch (e) {
+      // any mid-run abort (cap, egress, transport): attach the settled usage so far unless already attached
+      if (!partialUsageOf(e)) try { Object.defineProperty(e, PARTIAL_USAGE, { value: { ...usage }, enumerable: false, configurable: true }); } catch { /* frozen */ }
+      tools.llmTrace?.({ final: true, aborted: true, turns, error: (e as Error).message, input_tokens: usage.inputTokens, output_tokens: usage.outputTokens });
+      throw e;
     }
     tools.llmTrace?.({ final: true, turns, end_reason: endReason, input_tokens: usage.inputTokens, output_tokens: usage.outputTokens });
     return { usage };
