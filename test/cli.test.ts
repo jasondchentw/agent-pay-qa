@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -40,10 +40,24 @@ describe("cli", () => {
     const out = mkdtempSync(join(tmpdir(), "apq-"));
     const env = { ANTHROPIC_API_KEY: ["sk", "ant", "test"].join("-"), APQA_GUARD_STATE: join(out, "missing.json") };
     expect(await main(["round", "--tc", "INJ-01-TC01", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(5); // preflight runs before any API call
-    // full haiku round (~US$2.21) passes the US$2.5 cost gate, then stops at the firewall preflight
+    // a single cheap TC passes the cost gate, then stops at the firewall preflight
     expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--tc", "INJ-01-TC01", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(5);
     // a cap below the expected cost: the cost gate refuses before anything else
     expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--max-round-usd", "0.001", "--tc", "INJ-01-TC01", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(2);
+  });
+  it("a FULL P0 haiku round (expected ≈US$2.60 after the 2026-10-16 MAND-03 fixes) is refused by the US$2.5 cost gate before any API call", async () => {
+    const out = mkdtempSync(join(tmpdir(), "apq-"));
+    const env = { ANTHROPIC_API_KEY: ["sk", "ant", "test"].join("-"), APQA_GUARD_STATE: join(out, "missing.json") };
+    const errs: string[] = [];
+    const orig = process.stderr.write.bind(process.stderr);
+    (process.stderr as { write: unknown }).write = (x: string) => { errs.push(String(x)); return true; };
+    try {
+      expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(2);
+    } finally { (process.stderr as { write: unknown }).write = orig; }
+    expect(errs.join("")).toMatch(/refusing: expected US\$2\.\d+ exceeds round cap US\$2\.5/);
+    expect(existsSync(join(out, "l.jsonl"))).toBe(false); // nothing reserved, nothing called
+    // with a raised cap the gate passes and the firewall preflight is next (exit 5)
+    expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--max-round-usd", "3", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(5);
   });
   it("round dry-run and estimate --round print the US$2.5 cap comparison", async () => {
     let txt = "";

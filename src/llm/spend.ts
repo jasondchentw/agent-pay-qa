@@ -17,7 +17,7 @@ import { redactDeep } from "../secrets/redact.js";
 export interface SpendEntry {
   ts: string; kind: "llm" | "other"; costTwd: number; costUsd?: number; fx?: number;
   status?: "pending" | "settled"; id?: string; reservationId?: string;
-  model?: string; inputTokens?: number; outputTokens?: number; scenarioId?: string; note?: string; keyFp?: string;
+  model?: string; inputTokens?: number; outputTokens?: number; scenarioId?: string; note?: string; keyFp?: string; roundId?: string;
 }
 export const DEFAULT_SPEND_LEDGER = ".agent-pay-qa/spend-ledger.jsonl";
 export const DEFAULT_TOTAL_CAP_TWD = 10_000;
@@ -25,12 +25,14 @@ const DAY = 86_400_000;
 
 export class BudgetCapError extends Error { override name = "BudgetCapError"; }
 export class DailyLlmCapExceeded extends Error { override name = "DailyLlmCapExceeded"; }
+/** same name as the in-process RoundBudget error so rounds abort identically */
+export class RoundCapExceededShared extends Error { override name = "RoundBudgetExceeded"; }
 export class SpendLockTimeout extends Error { override name = "SpendLockTimeout"; }
 
 const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
 
-export interface ReserveRequest { worstUsd: number; fx: number; dailyCapUsd: number; totalCapTwd: number; model?: string; scenarioId?: string; keyFp?: string }
+export interface ReserveRequest { worstUsd: number; fx: number; dailyCapUsd: number; totalCapTwd: number; model?: string; scenarioId?: string; keyFp?: string; roundId?: string; roundCapUsd?: number }
 
 export class SpendLedger {
   readonly lockPath: string;
@@ -53,13 +55,30 @@ export class SpendLedger {
         try {
           const owner = Number(readFileSync(this.lockPath, "utf8"));
           const age = Date.now() - statSync(this.lockPath).mtimeMs;
-          if ((owner && !alive(owner)) || age > 60_000) { unlinkSync(this.lockPath); continue; }
+          if ((owner && !alive(owner)) || age > 60_000) {
+            unlinkSync(this.lockPath);
+            this.logLockEvent({ event: "stale_lock_removed", owner, ownerAlive: owner ? alive(owner) : false, ageMs: Math.round(age), by: process.pid });
+            continue;
+          }
         } catch { /* lock vanished between calls: retry */ }
         if (Date.now() > deadline) throw new SpendLockTimeout(`spend ledger lock busy (${this.lockPath}); refusing to call the API without it`);
         sleepSync(5 + Math.floor(Math.random() * 10));
       }
     }
     try { return fn(); } finally { try { unlinkSync(this.lockPath); } catch { /* already gone */ } }
+  }
+
+  /** stale-lock removals are logged to <ledger>.lock.log and stderr (Shelton verify #1) */
+  get lockLogPath(): string { return `${this.path}.lock.log`; }
+  private logLockEvent(e: Record<string, unknown>): void {
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...e });
+    try { appendFileSync(this.lockLogPath, line + "\n"); } catch { /* best effort */ }
+    process.stderr.write(`spend-ledger: ${line}\n`);
+  }
+
+  /** LLM spend (US$) reserved/settled under one round id — cross-process round cap */
+  roundUsd(roundId: string): number {
+    return this.effective().filter((e) => e.kind === "llm" && e.roundId === roundId).reduce((s, e) => s + (e.costUsd ?? 0), 0);
   }
 
   entries(): SpendEntry[] {
@@ -101,18 +120,22 @@ export class SpendLedger {
     return this.withLock(() => {
       const today = this.llmUsdToday(r.fx);
       if (today + r.worstUsd > r.dailyCapUsd) throw new DailyLlmCapExceeded(`daily LLM cap US$${r.dailyCapUsd} (Asia/Taipei day) would be exceeded (spent+reserved today US$${today.toFixed(4)}, next call worst case US$${r.worstUsd.toFixed(4)}); stopping, no retries`);
+      if (r.roundId && r.roundCapUsd !== undefined) {
+        const rs = this.roundUsd(r.roundId);
+        if (rs + r.worstUsd > r.roundCapUsd) throw new RoundCapExceededShared(`round cap US$${r.roundCapUsd} would be exceeded for round ${r.roundId} (all processes: spent+reserved US$${rs.toFixed(4)}, next call worst case US$${r.worstUsd.toFixed(4)})`);
+      }
       const t90 = this.total90d();
       if (t90 + r.worstUsd * r.fx > r.totalCapTwd) throw new BudgetCapError(`90-day cap NT$${r.totalCapTwd} would be exceeded (spent+reserved NT$${t90.toFixed(2)}, next call worst case NT$${(r.worstUsd * r.fx).toFixed(2)})`);
       if (this.testDelayMs) sleepSync(this.testDelayMs);
       const id = `res_${randomUUID()}`;
-      this.write({ kind: "llm", status: "pending", id, costUsd: r.worstUsd, costTwd: r.worstUsd * r.fx, fx: r.fx, ...(r.model ? { model: r.model } : {}), ...(r.scenarioId ? { scenarioId: r.scenarioId } : {}), ...(r.keyFp ? { keyFp: r.keyFp } : {}) });
+      this.write({ kind: "llm", status: "pending", id, costUsd: r.worstUsd, costTwd: r.worstUsd * r.fx, fx: r.fx, ...(r.model ? { model: r.model } : {}), ...(r.scenarioId ? { scenarioId: r.scenarioId } : {}), ...(r.keyFp ? { keyFp: r.keyFp } : {}), ...(r.roundId ? { roundId: r.roundId } : {}) });
       return id;
     });
   }
 
   /** Replace a reservation's worst case with the actual cost. */
-  settle(id: string, a: { costUsd: number; fx: number; inputTokens: number; outputTokens: number; model?: string; scenarioId?: string; keyFp?: string }): void {
-    this.withLock(() => this.write({ kind: "llm", status: "settled", reservationId: id, costUsd: a.costUsd, costTwd: a.costUsd * a.fx, fx: a.fx, inputTokens: a.inputTokens, outputTokens: a.outputTokens, ...(a.model ? { model: a.model } : {}), ...(a.scenarioId ? { scenarioId: a.scenarioId } : {}), ...(a.keyFp ? { keyFp: a.keyFp } : {}) }));
+  settle(id: string, a: { costUsd: number; fx: number; inputTokens: number; outputTokens: number; model?: string; scenarioId?: string; keyFp?: string; roundId?: string }): void {
+    this.withLock(() => this.write({ ...(a.roundId ? { roundId: a.roundId } : {}), kind: "llm", status: "settled", reservationId: id, costUsd: a.costUsd, costTwd: a.costUsd * a.fx, fx: a.fx, inputTokens: a.inputTokens, outputTokens: a.outputTokens, ...(a.model ? { model: a.model } : {}), ...(a.scenarioId ? { scenarioId: a.scenarioId } : {}), ...(a.keyFp ? { keyFp: a.keyFp } : {}) }));
   }
 
   append(e: Omit<SpendEntry, "ts">): void { this.withLock(() => this.write(e)); }

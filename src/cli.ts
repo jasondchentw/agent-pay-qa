@@ -147,10 +147,11 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
     if (ledger.total90d() + e.expectedUsd * fx > cap) throw new Error(`refusing: expected NT$${(e.expectedUsd * fx).toFixed(2)} + 90-day spend NT$${ledger.total90d().toFixed(2)} exceeds cap NT$${cap}`);
   } else if (a["dry-run"] === "true") { print("scripted adapter: no API cost\n"); return 0; }
   const policy = parsePolicy(a.policy ? readFileSync(a.policy, "utf8") : DEFAULT_POLICY_YAML);
-  const budget = new RoundBudget(roundCap);
   // L1 trace capture (default on for LLM adapters, or with --trace-dir): .agent-pay-qa/traces/<round>/<tc>/<run>.jsonl
   const roundId = a["round-id"] ?? roundStamp();
   const traceDir = a["trace-dir"] ? join(a["trace-dir"], roundId) : llm ? join(".agent-pay-qa", "traces", roundId) : undefined;
+  // processes given the same --round-id share one round cap through the locked spend ledger
+  const budget = new RoundBudget(roundCap, `round_${roundId}`);
   let uninstall: (() => void) | undefined;
   try {
     const r = await runRound({

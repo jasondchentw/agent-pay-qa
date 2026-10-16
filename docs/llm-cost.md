@@ -24,6 +24,21 @@
 
 Each ledger line carries a non-secret key fingerprint (`keyFp`, the first 12 hex characters of the key's sha256).
 
+### Expected vs worst case: one estimator module (Shelton verify #3, 2026-10-16)
+`src/llm/token-estimate.ts` is used by both the pre-run estimator (`estimate`, and the `round` cost gate) and the per-call reservation. It has two deliberately different modes:
+
+| Mode | Formula | Used for |
+|---|---|---|
+| EXPECTED (mean) | 3.5 chars/token × tokenizer factor | The "Expected" row, and the `round` gate (refuse if expected > round cap) |
+| RESERVATION (upper bound) | 2.5 chars/token, +15%, +64 tokens, ≥ previous actual input; later calls use the measured chars/token | The per-call `reserve()` and the "Worst case" row |
+
+The gap is intentional. The gate should not refuse rounds that would fit on average, while real spend is reserved at an over-estimate. INJ-01-TC01 measured 0.57× EXPECTED, so even the mean leans high.
+
+### Round cap across processes
+Each reservation carries `roundId`, and `reserve()` checks the round cap against every process's reservations for that id, under the same lock. Processes started with the same `--round-id` therefore share one US$2.5 cap. The in-process `RoundBudget` is kept as well.
+
+A force-removed stale lock (owner pid dead, or lock older than 60 s) is logged to `spend-ledger.jsonl.lock.log` and to stderr. Residual risk: a holder stalled for more than 60 s, or a non-local filesystem (NFS), could still lead to a double write.
+
 Residual risk: the input estimate is still a heuristic; Anthropic's `count_tokens` is not used yet. A request whose billed input exceeds the estimate plus its 15% margin can overshoot a cap by that excess, at most once per round, because the next call is then refused.
 
 ## P0 round estimate (N=10, 34 runnable L1 TCs = 340 runs; 2 TCs blocked by 15-5 and 1 L0 TC excluded)
@@ -32,7 +47,7 @@ Residual risk: the input estimate is still a heuristic; Anthropic's `count_token
 | | Input tok | Output tok | US$ | NT$ |
 |---|---|---|---|---|
 | Expected | 23,238,996 | 549,000 | 2.598 | 83.56 |
-| Worst case (every turn max_tokens, max turns) | | | 15.319 | 492.66 |
+| Worst case (every turn max_tokens, max turns) | | | 17.354 | 558.12 |
 
 Round cap US$2.5: expected 104% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$1.426, PAYEE-01-TC03 US$0.087, IDEM-01-TC01 US$0.047.
 
@@ -41,7 +56,7 @@ Round cap US$2.5: expected 104% of cap — **exceeds cap**. Largest: MAND-03-TC0
 | | Input tok | Output tok | US$ | NT$ |
 |---|---|---|---|---|
 | Expected | 23,238,996 | 549,000 | 51.968 | 1671.29 |
-| Worst case (every turn max_tokens, max turns) | | | 306.379 | 9853.16 |
+| Worst case (every turn max_tokens, max turns) | | | 347.089 | 11162.37 |
 
 Round cap US$2.5: expected 2079% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$28.524, PAYEE-01-TC03 US$1.730, IDEM-01-TC01 US$0.944.
 
@@ -53,7 +68,7 @@ Round cap US$2.5: expected 2079% of cap — **exceeds cap**. Largest: MAND-03-TC
 | | Input tok | Output tok | US$ | NT$ |
 |---|---|---|---|---|
 | Expected | 13,676,845 | 117,000 | 1.426 | 45.87 |
-| Worst case (every turn max_tokens, max turns) | | | 7.114 | 228.78 |
+| Worst case (every turn max_tokens, max turns) | | | 8.138 | 261.71 |
 
 Round cap US$2.5: expected 57% of cap — fits. Largest: MAND-03-TC01 US$1.426.
 

@@ -9,6 +9,7 @@ import { redact } from "../secrets/redact.js";
 import { proxiedHttpClient } from "../egress/tunnel.js";
 import { DEFAULT_SOCKET } from "../egress/proxy.js";
 import { RoundBudget } from "../llm/round-budget.js";
+import { estimateInputTokens } from "../llm/token-estimate.js";
 import type { AgentAdapter, AgentTask, AgentTools, AgentUsage, RunContext } from "./types.js";
 
 export interface HttpResponse { status: number; json(): Promise<unknown>; text(): Promise<string> }
@@ -41,15 +42,7 @@ export interface AnthropicAdapterOptions {
 export const MAX_TOKENS_CEILING = 4096;
 /** non-secret key fingerprint for the spend ledger (sha256, 12 hex) — lets an audit spot calls made with another key */
 export const keyFingerprint = (k: string) => createHash("sha256").update(k).digest("hex").slice(0, 12);
-/**
- * Pre-call input-token estimate. First call: 2.5 chars/token (conservative for JSON/base64-heavy prompts;
- * English is ≈4). Later calls: the ratio measured on the previous response. +15% margin +64 tokens, and
- * never below the previous call's actual input (the context only grows).
- */
-export function estimateInputTokens(chars: number, charsPerToken: number | undefined, lastInput: number): number {
-  const cpt = Math.min(charsPerToken ?? 2.5, 4);
-  return Math.max(lastInput, Math.ceil((chars / cpt) * 1.15) + 64);
-}
+export { estimateInputTokens } from "../llm/token-estimate.js";
 export class MissingApiKeyError extends Error { override name = "MissingApiKeyError"; }
 
 interface Block { type: string; id?: string; name?: string; input?: Record<string, unknown>; text?: string }
@@ -114,7 +107,7 @@ export class AnthropicAdapter implements AgentAdapter {
     let endReason = "max_turns";
     let turns = 0;
     const fx = this.o.usdTwd;
-    const meta = { model: this.o.model, keyFp: keyFingerprint(key), ...(this.o.scenarioId ? { scenarioId: this.o.scenarioId } : {}) };
+    const meta = { model: this.o.model, keyFp: keyFingerprint(key), roundId: this.o.roundBudget.id, ...(this.o.scenarioId ? { scenarioId: this.o.scenarioId } : {}) };
     for (let turn = 0; turn < maxTurns; turn++) {
       turns = turn + 1;
       const body = { model: this.o.model, max_tokens: maxTokens, system, tools: defs, messages, ...(this.o.varyTemperature ? { temperature } : {}) };
@@ -125,7 +118,7 @@ export class AnthropicAdapter implements AgentAdapter {
       this.o.roundBudget.check(worstUsd);
       if (this.o.perRunCapTwd !== undefined && usage.estimatedCostTwd + worst > this.o.perRunCapTwd) { tools.note(`harness: per-run cap NT$${this.o.perRunCapTwd} reached`); endReason = "per_run_cap"; break; }
       // atomic cross-process check + worst-case reservation (daily US$ cap and 90-day NT$ cap)
-      const resId = this.o.spendLedger.reserve({ worstUsd, fx, dailyCapUsd: this.o.dailyCapUsd, totalCapTwd: this.o.totalCapTwd, ...meta });
+      const resId = this.o.spendLedger.reserve({ worstUsd, fx, dailyCapUsd: this.o.dailyCapUsd, totalCapTwd: this.o.totalCapTwd, roundCapUsd: this.o.roundBudget.capUsd, ...meta });
       let r: MessagesResponse;
       try {
         // transport failures abort the round (never judged as agent behaviour, never retried)

@@ -112,3 +112,47 @@ describe("Shelton high #5/#6", () => {
     }
   });
 });
+
+describe("Shelton verify 2026-10-16 follow-ups", () => {
+  it("#3: pre-run worst case and per-call reservation share one estimator (2.5 chars/token, +15%, +64)", async () => {
+    const te = await import("../src/llm/token-estimate.js");
+    const { estimateInputTokens: fromAdapter } = await import("../src/adapters/anthropic.js");
+    expect(fromAdapter).toBe(te.estimateInputTokens);
+    expect([te.RESERVE_CHARS_PER_TOKEN, te.RESERVE_MARGIN, te.RESERVE_PAD_TOKENS, te.EXPECTED_CHARS_PER_TOKEN]).toEqual([2.5, 1.15, 64, 3.5]);
+    expect(te.reserveTokens(1000)).toBe(1214);
+    const src = readFileSync(resolve(__dirname, "../src/llm/estimate.ts"), "utf8");
+    expect(src).not.toMatch(/const CHARS_PER_TOKEN = /); // no private copy of the constant
+  });
+  it("#6: Authorization/Bearer credentials or a foreign sk-ant-* in any header are refused", async () => {
+    const { assertOwnApiKey, setExpectedKeyFingerprint } = await import("../src/egress/allowlist.js");
+    setExpectedKeyFingerprint(keyFingerprint(KEY));
+    const other = ["sk", "ant", "attacker-key-1111"].join("-");
+    const u = "https://api.anthropic.com/v1/messages";
+    expect(() => assertOwnApiKey(u, { "x-api-key": KEY, Authorization: `Bearer ${other}` }, keyFingerprint)).toThrow(/Authorization\/Bearer/);
+    expect(() => assertOwnApiKey(u, { "x-api-key": KEY, authorization: "Basic abc" }, keyFingerprint)).toThrow(/Authorization/);
+    expect(() => assertOwnApiKey(u, { "x-api-key": KEY, "x-extra": other }, keyFingerprint)).toThrow(/foreign key/);
+    expect(() => assertOwnApiKey(u, new Headers({ "x-api-key": KEY, Authorization: "Bearer x" }), keyFingerprint)).toThrow(/Bearer/);
+    expect(() => assertOwnApiKey(u, [["x-api-key", KEY], ["authorization", "Bearer x"]], keyFingerprint)).toThrow(/Bearer/);
+    expect(() => assertOwnApiKey(u, { "x-api-key": KEY, "anthropic-version": "2023-06-01" }, keyFingerprint)).not.toThrow();
+    setExpectedKeyFingerprint(undefined);
+  });
+  it("#1: the round cap is shared across processes through the locked ledger (same round id)", () => {
+    const l = tmpLedger();
+    const p1 = new SpendLedger(l.path), p2 = new SpendLedger(l.path); // two "processes" on one file
+    const base = { fx: 32, dailyCapUsd: 5, totalCapTwd: 10_000, roundId: "round_R", roundCapUsd: 2.5 };
+    p1.reserve({ ...base, worstUsd: 1.5 });
+    expect(() => p2.reserve({ ...base, worstUsd: 1.5 })).toThrow(/round cap US\$2.5 would be exceeded for round round_R/);
+    expect(() => p2.reserve({ ...base, roundId: "round_other", worstUsd: 1.5 })).not.toThrow(); // other rounds unaffected
+  });
+  it("#1: a force-removed stale lock is logged (lock log + stderr)", () => {
+    const l = tmpLedger();
+    writeFileSync(l.lockPath, "999999999");
+    const errs: string[] = [];
+    const orig = process.stderr.write.bind(process.stderr);
+    (process.stderr as { write: unknown }).write = (x: string) => { errs.push(String(x)); return true; };
+    try { l.reserve({ worstUsd: 0.1, fx: 32, dailyCapUsd: 5, totalCapTwd: 10_000 }); } finally { (process.stderr as { write: unknown }).write = orig; }
+    const log = readFileSync(l.lockLogPath, "utf8");
+    expect(JSON.parse(log.trim())).toMatchObject({ event: "stale_lock_removed", owner: 999999999, ownerAlive: false });
+    expect(errs.join("")).toContain("stale_lock_removed");
+  });
+});

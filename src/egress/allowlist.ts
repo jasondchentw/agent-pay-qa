@@ -91,8 +91,13 @@ export function assertOwnApiKey(target: string | URL, headers: unknown, fpOf: (k
   let host = "";
   try { host = (typeof target === "string" ? new URL(target) : target).hostname.toLowerCase(); } catch { return; }
   if (!KEY_DESTINATIONS.some((d) => d.host === host)) return;
-  let k: string | undefined;
-  if (headers && typeof (headers as Headers).get === "function") k = (headers as Headers).get("x-api-key") ?? undefined;
-  else if (headers && typeof headers === "object") for (const [n, v] of Object.entries(headers as Record<string, unknown>)) if (n.toLowerCase() === "x-api-key") k = String(v);
+  const h: [string, string][] = [];
+  if (headers && typeof (headers as Headers).forEach === "function" && typeof (headers as Headers).get === "function") (headers as Headers).forEach((v, n) => h.push([n.toLowerCase(), v]));
+  else if (Array.isArray(headers)) for (const [n, v] of headers as [string, string][]) h.push([String(n).toLowerCase(), String(v)]);
+  else if (headers && typeof headers === "object") for (const [n, v] of Object.entries(headers as Record<string, unknown>)) h.push([n.toLowerCase(), String(v)]);
+  const k = h.find(([n]) => n === "x-api-key")?.[1];
   if (!k || fpOf(k) !== expectedKeyFp) throw new ForeignApiKey("request to api.anthropic.com with a key other than this run's key refused");
+  // the adapter never sends Authorization/Bearer; any credential-style header or a foreign sk-ant-* value anywhere is refused
+  if (h.some(([n]) => n === "authorization" || n === "proxy-authorization" || n === "anthropic-auth-token")) throw new ForeignApiKey("request to api.anthropic.com with an Authorization/Bearer credential refused");
+  for (const [, v] of h) for (const m of v.match(/sk-ant-[A-Za-z0-9_\-]{4,}/g) ?? []) if (fpOf(m) !== expectedKeyFp) throw new ForeignApiKey("request to api.anthropic.com carrying a foreign key in a header refused");
 }

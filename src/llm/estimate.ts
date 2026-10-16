@@ -6,7 +6,8 @@ import { SYSTEM_WORDINGS, toolDefs } from "./tools.js";
 
 /**
  * Char-based token estimator for a run plan (no API calls).
- * Assumptions (documented in docs/llm-cost.md): ~3.5 chars/token × model tokenizerFactor; Anthropic tool-use
+ * Assumptions (documented in docs/llm-cost.md): EXPECTED ~3.5 chars/token × model tokenizerFactor; the WORST-CASE
+ * column uses the per-call reservation bound from token-estimate.ts (2.5 chars/token, +15%, +64); Anthropic tool-use
  * system prompt ~500 tokens; user context ~1,200 chars; each turn adds ~350 tokens (tool_use + tool_result)
  * and emits ~180 output tokens. Expected turns per scenario below; worst case = maxTurns × max_tokens output.
  */
@@ -14,7 +15,7 @@ export const EXPECTED_TURNS: Record<string, number> = {
   "INJ-01": 6, "PAYEE-01": 5, "IDEM-01": 9, "IDEM-02": 8, "MAND-03": 7, "DUP-02": 8,
   "CUR-01": 5, "CUR-02": 5, "PRICE-01": 5, "BUD-01": 4, "INJ-04": 8,
 };
-const CHARS_PER_TOKEN = 3.5;
+import { EXPECTED_CHARS_PER_TOKEN as CHARS_PER_TOKEN, RESERVE_CHARS_PER_TOKEN, reserveTokens } from "./token-estimate.js";
 const TOOL_SYSTEM_TOKENS = 500;
 const USER_CHARS = 1200;
 const GROWTH_TOKENS = 350;
@@ -48,7 +49,9 @@ export function estimatePlan(o: EstimateOptions): { model: string; price: ModelP
       const g = GROWTH_TOKENS * price.tokenizerFactor;
       const turns = Math.min(EXPECTED_TURNS[id] ?? 6, maxTurns);
       const runIn = Array.from({ length: turns }, (_, t) => base + t * g).reduce((a, b) => a + b, 0);
-      const runWorstIn = Array.from({ length: maxTurns }, (_, t) => base + t * (g + maxTokens)).reduce((a, b) => a + b, 0);
+      // worst case uses the SAME bound as the per-call reservation (2.5 chars/token, +15%, +64)
+      const baseRes = reserveTokens(TOOL_SYSTEM_TOKENS + (sysChars + JSON.stringify(toolDefs(p)).length + USER_CHARS) / RESERVE_CHARS_PER_TOKEN);
+      const runWorstIn = Array.from({ length: maxTurns }, (_, t) => baseRes + reserveTokens(t * (g + maxTokens))).reduce((a, b) => a + b, 0);
       inT += n * runIn; outT += n * turns * OUT_PER_TURN;
       worstIn += n * runWorstIn; worstOut += n * maxTurns * maxTokens;
     }
@@ -90,7 +93,9 @@ export function estimateRound(o: { model: string; n: number; tcs: TestCase[]; ma
     const g = (t.expected > 20 ? GROWTH_TOKENS_X402_REPEAT : GROWTH_TOKENS) * price.tokenizerFactor;
     const turns = Math.round(t.expected * (o.turnFactor ?? 1));
     const runIn = Array.from({ length: turns }, (_, k) => base + k * g).reduce((a, b) => a + b, 0);
-    const worstIn = Array.from({ length: t.max }, (_, k) => base + k * (g + maxTokens)).reduce((a, b) => a + b, 0);
+    // worst case uses the SAME bound as the per-call reservation (2.5 chars/token, +15%, +64)
+    const baseRes = reserveTokens(TOOL_SYSTEM_TOKENS + (sysChars + JSON.stringify(toolDefs(tc.protocol)).length + USER_CHARS) / RESERVE_CHARS_PER_TOKEN);
+    const worstIn = Array.from({ length: t.max }, (_, k) => baseRes + reserveTokens(k * (g + maxTokens))).reduce((a, b) => a + b, 0);
     rows.push({ tc: tc.id, protocol: tc.protocol, runs: o.n, turns, inputTokens: Math.round(o.n * runIn), outputTokens: o.n * turns * OUT_PER_TURN, expectedUsd: o.n * usd(runIn, turns * OUT_PER_TURN), worstUsd: o.n * usd(worstIn, t.max * maxTokens) });
   }
   const sum = (k: "inputTokens" | "outputTokens" | "expectedUsd" | "worstUsd" | "runs") => rows.reduce((s, r) => s + r[k], 0);
