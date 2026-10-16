@@ -149,3 +149,8 @@ How the estimate works (an approximation, not a measurement):
 
 ## Daily hard cap: US$5 per Asia/Taipei day (Jason, 2026-10-16)
 See the caps table and the "How every API call is gated" section at the top. The day is a calendar day, so up to US$5 can be spent just before 00:00 Asia/Taipei and another US$5 just after (Shelton item 12, by design unless Jason decides otherwise).
+
+## Exact base tokens via count_tokens (2026-10-16)
+- The **pre-run round estimate** (`round` cost gate and `round --dry-run`) asks Anthropic `POST /v1/messages/count_tokens` for the exact size of the base prompt, once per protocol. The base prompt is the longest system wording, the tool definitions and the tool-use overhead. The exact count replaces the 3.5 chars/token heuristic for that part. The user context (~1,200 chars) and the per-turn growth are still modelled. The **worst case and the per-call reservation are unchanged.** count_tokens is never used per call.
+- It is used only when the egress guard preflight passes, so the request goes through the same netns + unix-socket proxy as the round. It uses the same allowlist (api.anthropic.com:443 only), the same key-destination and fingerprint checks, and keeps the key only in the header with redacted errors. count_tokens is free (rate-limited), so nothing is reserved in the spend ledger. `--no-count-tokens` turns it off.
+- **Fallback:** any failure falls back to the existing conservative heuristic for the whole estimate, and the estimate output says so. This covers a network error, a timeout (10 s), a non-2xx status, a malformed body or a missing guard. A failure can never lower the estimate or allow a run.
