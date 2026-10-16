@@ -19,7 +19,10 @@
     "egress:check": "scripts/egress-check.sh",
     "sandbox": "scripts/sandbox.sh",
     "secret-scan": "node scripts/secret-scan.mjs . .agent-pay-qa",
-    "hooks:install": "git config core.hooksPath .githooks"
+    "hooks:install": "git config core.hooksPath .githooks",
+    "secret-scan:gitleaks": "scripts/hooks/gitleaks-staged.sh",
+    "secret-scan:gitleaks:history": "gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts=--all .",
+    "gitleaks:install": "scripts/install-gitleaks.sh"
   },
   "engines": {
     "node": ">=20"

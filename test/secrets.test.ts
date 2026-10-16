@@ -131,6 +131,8 @@ describe("repo secret scan + pre-commit hook", () => {
     git("init", "-q");
     mkdirSync(join(repo, "scripts"));
     writeFileSync(join(repo, "scripts/secret-scan.mjs"), readFileSync(join(ROOT, "scripts/secret-scan.mjs")));
+    mkdirSync(join(repo, "scripts/hooks"));
+    for (const f of ["pre-commit", "gitleaks-staged.sh"]) writeFileSync(join(repo, "scripts/hooks", f), readFileSync(join(ROOT, "scripts/hooks", f)), { mode: 0o755 });
     writeFileSync(join(repo, "leak.txt"), `token ${FAKE_KEY}\n`);
     git("add", "leak.txt");
     const r = spawnSync("bash", [join(ROOT, ".githooks/pre-commit")], { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH } });
