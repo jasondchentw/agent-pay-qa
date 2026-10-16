@@ -7,14 +7,19 @@ import { assertEgressAllowed, assertOwnApiKey } from "./allowlist.js";
 
 /** Proxy answered something other than 200 to CONNECT. */
 export class EgressDenied extends Error { override name = "EgressDenied"; }
+/**
+ * Connect-level failure BEFORE any byte of the HTTP request reached the upstream (proxy 504/502 on the upstream
+ * TCP connect, no CONNECT answer within the tunnel timeout, or the proxy socket refused). Safe to retry once.
+ */
+export class EgressConnectError extends Error { override name = "EgressConnectError"; readonly beforeRequest = true; }
 
 /** Open a CONNECT tunnel through the unix-socket proxy; resolves with the raw socket (ported from B egress-client). */
 export function openTunnel(socketPath: string, host: string, port: number, timeoutMs = 15000): Promise<net.Socket> {
   return new Promise((ok, fail) => {
     const s = net.connect(socketPath);
     let buf = "";
-    const t = setTimeout(() => { s.destroy(); fail(new Error("egress proxy timeout")); }, timeoutMs);
-    s.once("error", (e) => { clearTimeout(t); fail(e); });
+    const t = setTimeout(() => { s.destroy(); fail(new EgressConnectError("egress proxy timeout")); }, timeoutMs);
+    s.once("error", (e: NodeJS.ErrnoException) => { clearTimeout(t); fail(e.code === "ECONNREFUSED" || e.code === "ENOENT" ? Object.assign(new EgressConnectError(`egress proxy socket ${e.code}`), { code: e.code }) : e); });
     s.on("connect", () => s.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n\r\n`));
     const onData = (d: Buffer) => {
       buf += d.toString("latin1");
@@ -22,7 +27,7 @@ export function openTunnel(socketPath: string, host: string, port: number, timeo
       if (end < 0) return;
       s.off("data", onData); clearTimeout(t);
       const status = Number(buf.split(" ")[1]);
-      if (status === 502 || status === 504) { s.destroy(); fail(new Error(`egress proxy upstream ${status === 504 ? "connect timeout" : "connect error"} for ${host}:${port} (${status})`)); return; }
+      if (status === 502 || status === 504) { s.destroy(); fail(new EgressConnectError(`egress proxy upstream ${status === 504 ? "connect timeout" : "connect error"} for ${host}:${port} (${status})`)); return; }
       if (status !== 200) { s.destroy(); fail(new EgressDenied(`egress proxy refused ${host}:${port} (${status})`)); return; }
       ok(s);
     };

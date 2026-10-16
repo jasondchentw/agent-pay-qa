@@ -48,6 +48,32 @@ export class MissingApiKeyError extends Error { override name = "MissingApiKeyEr
 interface Block { type: string; id?: string; name?: string; input?: Record<string, unknown>; text?: string }
 interface MessagesResponse { content: Block[]; stop_reason: string; usage: { input_tokens: number; output_tokens: number } }
 
+/**
+ * Transport retry policy (Jason 2026-10-16, rerun2 run 9). Exactly ONE automatic retry of the same call, only when the
+ * failure is provably connect-level, i.e. before any request byte reached Anthropic (nothing can have been billed or
+ * executed). Everything else aborts the round as before. Each attempt reserves its own worst case under every cap.
+ */
+export const RETRY_POLICY: readonly { failure: string; retry: boolean; why: string }[] = [
+  { failure: "egress proxy 504 (upstream connect_timeout)", retry: true, why: "TCP connect to api.anthropic.com never completed; request not sent" },
+  { failure: "egress proxy 502 (upstream connect error)", retry: true, why: "connect refused/unreachable; request not sent" },
+  { failure: "no CONNECT answer within the tunnel timeout", retry: true, why: "tunnel never established; request not sent" },
+  { failure: "proxy socket ECONNREFUSED/ENOENT; fetch UND_ERR_CONNECT_TIMEOUT / ECONNREFUSED", retry: true, why: "connect-level, before the request" },
+  { failure: "HTTP 400 (invalid_request_error, incl. credit balance too low)", retry: false, why: "deterministic; quota/balance must stop the round" },
+  { failure: "HTTP 401 / 403 (auth, permission, egress deny)", retry: false, why: "deterministic; key/egress problem" },
+  { failure: "HTTP 402 / billing / quota errors", retry: false, why: "never retry on quota/balance" },
+  { failure: "HTTP 404 / 413 / 422", retry: false, why: "deterministic request problem" },
+  { failure: "HTTP 429 (rate limit / quota)", retry: false, why: "quota class; one-attempt rule, no backoff loop" },
+  { failure: "HTTP 500 / 529 (overloaded) / other 5xx", retry: false, why: "request reached Anthropic; may be billed/processed; not connect-level" },
+  { failure: "ECONNRESET / socket hang up / TLS error / read timeout after connect", retry: false, why: "request may have been sent; not provably pre-request" },
+];
+export function isRetryableConnectError(e: unknown): boolean {
+  const x = e as { name?: string; code?: string; cause?: { code?: string } } | null;
+  if (!x) return false;
+  if (x.name === "EgressConnectError") return true;
+  const code = x.code ?? x.cause?.code;
+  return code === "UND_ERR_CONNECT_TIMEOUT" || code === "ECONNREFUSED";
+}
+
 const defaultHttp: HttpClient = async (url, init) => {
   const r = await guardedFetch(url, init);
   return { status: r.status, json: () => r.json() as Promise<unknown>, text: () => r.text() };
@@ -106,6 +132,15 @@ export class AnthropicAdapter implements AgentAdapter {
     let nudged = false;
     let endReason = "max_turns";
     let turns = 0;
+    // worst-case US$/NT$ of failed calls whose reservations stay open (this run)
+    let openUsd = 0, openTwd = 0;
+    // attach the run's usage so far (+ open worst-case reservations) to an aborting error; the report must count it
+    const failedOpen = (e: unknown, attempt: number): unknown => {
+      const partial: AgentUsage = { ...usage, estimatedCostUsd: (usage.estimatedCostUsd ?? 0) + openUsd, estimatedCostTwd: usage.estimatedCostTwd + openTwd, ...(openUsd ? { openReservationUsd: (usage.openReservationUsd ?? 0) + openUsd } : {}) };
+      try { Object.defineProperty(e, PARTIAL_USAGE, { value: partial, enumerable: false, configurable: true }); } catch { /* frozen */ }
+      if (attempt > 0) try { (e as Error).message += " (after 1 transport retry)"; } catch { /* readonly */ }
+      return e;
+    };
     const fx = this.o.usdTwd;
     const meta = { model: this.o.model, keyFp: keyFingerprint(key), roundId: this.o.roundBudget.id, ...(this.o.scenarioId ? { scenarioId: this.o.scenarioId } : {}) };
     try {
@@ -119,25 +154,43 @@ export class AnthropicAdapter implements AgentAdapter {
       this.o.roundBudget.check(worstUsd);
       if (this.o.perRunCapTwd !== undefined && usage.estimatedCostTwd + worst > this.o.perRunCapTwd) { tools.note(`harness: per-run cap NT$${this.o.perRunCapTwd} reached`); endReason = "per_run_cap"; break; }
       // atomic cross-process check + worst-case reservation (daily US$ cap and 90-day NT$ cap)
-      const resId = this.o.spendLedger.reserve({ worstUsd, fx, dailyCapUsd: this.o.dailyCapUsd, totalCapTwd: this.o.totalCapTwd, roundCapUsd: this.o.roundBudget.capUsd, ...meta });
-      let r: MessagesResponse;
-      try {
-        // transport failures abort the round (never judged as agent behaviour, never retried)
-        const res = await this.o.http(url, {
-          method: "POST",
-          headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json", ...(this.#secrets.workspace ? { "anthropic-workspace-id": this.#secrets.workspace } : {}) },
-          body: bodyText,
-        }).catch((e: unknown) => { throw new Error(redact(`Anthropic API transport error: ${(e as Error).name} ${(e as NodeJS.ErrnoException).code ?? ""} ${(e as Error).message}`)); });
-        if (res.status !== 200) throw new Error(redact(`Anthropic API ${res.status}: ${(await res.text()).slice(0, 500)}`));
-        r = (await res.json()) as MessagesResponse;
-      } catch (e) {
-        // failed / timed-out call: the reservation stays open (charged at worst case); the round budget too
-        this.o.roundBudget.add(worstUsd);
-        // the run's usage so far (+ the open worst-case reservation) must reach the report even though we abort
-        const partial: AgentUsage = { ...usage, estimatedCostUsd: (usage.estimatedCostUsd ?? 0) + worstUsd, estimatedCostTwd: usage.estimatedCostTwd + worst, openReservationUsd: (usage.openReservationUsd ?? 0) + worstUsd };
-        try { Object.defineProperty(e, PARTIAL_USAGE, { value: partial, enumerable: false, configurable: true }); } catch { /* frozen */ }
-        throw e;
+      let r: MessagesResponse | undefined;
+      let resId = "";
+      // transport policy: ONE automatic retry, only for a connect-level failure before any request byte was sent
+      // (see isRetryableConnectError / RETRY_POLICY). Every attempt is reserved in the ledger and checked against all caps.
+      for (let attempt = 0; ; attempt++) {
+        if (attempt > 0) {
+          try { this.o.roundBudget.check(worstUsd); } catch (capErr) { throw failedOpen(capErr, attempt); }
+        }
+        try {
+          resId = this.o.spendLedger.reserve({ worstUsd, fx, dailyCapUsd: this.o.dailyCapUsd, totalCapTwd: this.o.totalCapTwd, roundCapUsd: this.o.roundBudget.capUsd, ...meta });
+        } catch (capErr) { if (attempt === 0) throw capErr; throw failedOpen(capErr, attempt); }
+        try {
+          const res = await this.o.http(url, {
+            method: "POST",
+            headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json", ...(this.#secrets.workspace ? { "anthropic-workspace-id": this.#secrets.workspace } : {}) },
+            body: bodyText,
+          }).catch((e: unknown) => {
+            const err = new Error(redact(`Anthropic API transport error: ${(e as Error).name} ${(e as NodeJS.ErrnoException).code ?? ""} ${(e as Error).message}`));
+            if (isRetryableConnectError(e)) Object.defineProperty(err, "retryableConnect", { value: true });
+            throw err;
+          });
+          if (res.status !== 200) throw new Error(redact(`Anthropic API ${res.status}: ${(await res.text()).slice(0, 500)}`));
+          r = (await res.json()) as MessagesResponse;
+          break;
+        } catch (e) {
+          // failed / timed-out call: the reservation stays open (charged at worst case); the round budget too
+          this.o.roundBudget.add(worstUsd);
+          openUsd += worstUsd; openTwd += worst;
+          if ((e as { retryableConnect?: boolean }).retryableConnect && attempt === 0) {
+            tools.note(`harness: connect-level transport failure (${(e as Error).message.slice(0, 160)}); retrying the same call once`);
+            tools.llmTrace?.({ turn, transport_retry: 1, error: (e as Error).message.slice(0, 300) });
+            continue;
+          }
+          throw failedOpen(e, attempt);
+        }
       }
+      if (!r) throw new Error("unreachable: no response");
       const inT = r.usage?.input_tokens ?? 0, outT = r.usage?.output_tokens ?? 0;
       const c = costTwd(this.price, inT, outT, fx);
       if (inT > 0) charsPerToken = bodyText.length / inT;
