@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# pre-commit: repo secret-scan (always) + gitleaks on staged changes (if installed). Install: npm run hooks:install
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+node "$root/scripts/secret-scan.mjs" --staged
+"$root/scripts/hooks/gitleaks-staged.sh"

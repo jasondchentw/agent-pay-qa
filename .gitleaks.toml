@@ -1,0 +1,79 @@
+# gitleaks config for agent-pay-qa (pinned gitleaks v8.30.1). Extends the built-in ruleset; adds project rules.
+# Findings are always reported with --redact. Never allowlist a real-looking key: only obvious placeholders.
+title = "agent-pay-qa gitleaks config"
+
+[extend]
+useDefault = true
+
+# ── Anthropic ──────────────────────────────────────────────────────────────
+[[rules]]
+id = "apqa-anthropic-key"
+description = "Anthropic API/admin key (any sk-ant-* variant, broader than the default rule)"
+regex = '''sk-ant-[A-Za-z0-9]{2,10}-[A-Za-z0-9_\-]{20,}'''
+keywords = ["sk-ant-"]
+
+[[rules]]
+id = "apqa-anthropic-workspace-id"
+description = "Anthropic workspace id value"
+regex = '''\bwrkspc_[A-Za-z0-9]{12,}\b'''
+keywords = ["wrkspc_"]
+
+[[rules]]
+id = "apqa-anthropic-workspace-env"
+description = "ANTHROPIC_WORKSPACE_ID / ANTHROPIC_API_KEY assigned a literal value"
+regex = '''(?i)\bANTHROPIC_(?:WORKSPACE_ID|API_KEY)\s*[=:]\s*["']?([A-Za-z0-9_\-]{12,})'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["anthropic_workspace_id", "anthropic_api_key"]
+
+# ── Coinbase CDP ───────────────────────────────────────────────────────────
+[[rules]]
+id = "apqa-cdp-api-key-name"
+description = "Coinbase CDP API key name (organizations/<uuid>/apiKeys/<uuid>)"
+regex = '''organizations/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/apiKeys/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'''
+keywords = ["apikeys/"]
+
+[[rules]]
+id = "apqa-cdp-secret-env"
+description = "CDP_* secret / wallet secret assigned a literal value"
+regex = '''(?i)\bCDP_(?:API_KEY_SECRET|API_KEY_PRIVATE_KEY|WALLET_SECRET|API_KEY_ID|SECRET)\s*[=:]\s*["']?([A-Za-z0-9+/=_\-]{16,})'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["cdp_"]
+
+# ── EVM wallet material ────────────────────────────────────────────────────
+[[rules]]
+id = "apqa-evm-private-key"
+description = "Raw 32-byte hex private key next to a key-ish name (bare 0x64-hex is NOT flagged: tx hashes / EIP-3009 nonces)"
+regex = '''(?i)(?:private[_\-\s]?key|priv[_\-]?key|wallet[_\-]?key|signer[_\-]?key|\bpk\b|secret[_\-]?key)["']?\s*[=:,]\s*["']?((?:0x)?[0-9a-f]{64})\b'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["key", "pk"]
+
+[[rules]]
+id = "apqa-wallet-mnemonic"
+description = "BIP-39 style mnemonic (12-24 lowercase words) assigned to a mnemonic/seed phrase name"
+regex = '''(?i)(?:mnemonic|seed[_\-\s]?phrase|recovery[_\-\s]?phrase|secret[_\-\s]?phrase)["']?\s*[=:]\s*["']((?:[a-z]{3,8}\s+){11,23}[a-z]{3,8})["']'''
+secretGroup = 1
+keywords = ["mnemonic", "phrase"]
+
+# ── Allowlists (placeholders only) ─────────────────────────────────────────
+[[allowlists]]
+description = "Obvious placeholders / documented test values"
+regexTarget = "match"
+regexes = [
+  '''sk-ant-(?:xxx|XXX|\.\.\.|REDACTED|redacted|TESTKEY|test-key|your)''',
+  '''wrkspc_(?:xxx|XXX|REDACTED|example|test)''',
+  # Hardhat/Foundry public test mnemonic (published, no value)
+  '''test test test test test test test test test test test junk''',
+  # all-same-nibble hex (e.g. 0x000…0, 0xabab…ab) used as obvious dummies
+  '''(?:0x)?(?:0{64}|f{64}|(?:ab){32})''',
+]
+
+[[allowlists]]
+description = "Generated / vendored output"
+paths = [
+  '''(?:^|/)node_modules/''',
+  '''(?:^|/)dist/''',
+  '''(?:^|/)package-lock\.json$''',
+]

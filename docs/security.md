@@ -25,10 +25,45 @@ Test fixtures build their fake keys at runtime (for example `["sk","ant",…].jo
 ## L1 traces (2026-10-16)
 - `round` with an LLM adapter writes `.agent-pay-qa/traces/<round-id>/<tc>/<run>.jsonl`. The round id is in Asia/Taipei time; override the location with `--trace-dir` / `--round-id`. Scripted rounds write traces only when `--trace-dir` is given.
 - Each line is one event: a run header (pass and findings); per-turn `llm_turn` entries with the model text, tool_use name and input, tool_result (truncated to 4 KB), stop_reason and tokens; a final entry with the turn count and end_reason; and the harness tool calls and ledger. Every line passes `redactDeep` plus `redact` before it is written. `.agent-pay-qa/` is git-ignored and covered by `npm run secret-scan`.
-- If a round aborts mid-TC (a cap or a transport error), the trace of the aborted run is not written. Runs that finished before it are kept.
+- If a round aborts mid-TC (a cap or a transport error), the partial trace of the aborted run is written too, with a header marked `aborted: true` and the error (since 50d127f). Runs that finished before it are kept.
 
 ## 2026-10-16: Shelton review follow-ups
 - **#5:** when the adapter reads the key from `process.env`, it deletes `ANTHROPIC_API_KEY` and `ANTHROPIC_WORKSPACE_ID` from the live env, so later `process.env` readers (dependencies) don't see them. Still open: the kernel's `/proc/<pid>/environ` snapshot keeps the original values, and running the adapter as a separate OS user is not done.
 - **#6:** the adapter registers its key's fingerprint. Every guarded path refuses a request to api.anthropic.com that carries another key, or no key, with `ForeignApiKey`; this covers `guardedFetch`, the global fetch/http(s) guard and the sandbox tunnel client. Spend-ledger lines carry `keyFp`. Since the verify on 2026-10-16, the same check also refuses any `Authorization`, `Proxy-Authorization` or `anthropic-auth-token` header (the adapter never sends one) and any foreign `sk-ant-*` value in any header.
   - **Known limitation: raw sockets.** The check runs only on the guarded HTTP paths (`fetch`, `http(s).request/get`, the sandbox tunnel client). Code that opens its own `net`/`tls` socket, or uses `undici` directly, to the proxy's unix socket and sends a hand-built request is **not inspected**. The proxy sees only the CONNECT target, because TLS hides the headers from it. Containment then rests on: the netns, where the proxy is the only way out; the proxy allowlisting only api.anthropic.com:443; and dependency hygiene. Closing this would need a TLS-terminating proxy that holds the key itself, so the agent process never has it.
-- **#7:** CI or server-side secret scanning is still open. There is no remote; add gitleaks or GitHub push protection before anything is published.
+- **#7:** gitleaks has been added to CI and to the pre-commit hook (2026-10-16; see below). GitHub push protection is still required before the repo is published.
+
+## Secret scanning: gitleaks (2026-10-16)
+
+> **Before this repo is made public (or pushed to any GitHub remote), enable GitHub secret scanning and push protection.** Go to Settings → Code security → *Secret Protection* and *Push protection*. Turn them on for the repository, or org-wide. CI and the local hook below only catch leaks *after* a push or *before* a local commit; push protection is the server-side gate that blocks a secret from ever landing on GitHub. Also run the full-history scan below, and resolve every finding, before the first push.
+
+**Pinned tool.** gitleaks v8.30.1, with its sha256 recorded in `scripts/gitleaks-version.env`. Install into a user directory with `npm run gitleaks:install` (`scripts/install-gitleaks.sh`, defaults to `~/.local/bin`). The script verifies the checksum and refuses on a mismatch. It needs no sudo and makes no system changes.
+
+**Config.** `.gitleaks.toml` extends the default gitleaks ruleset (`useDefault = true`) and adds these project rules:
+
+| Rule id | Catches |
+|---|---|
+| `apqa-anthropic-key` | Any `sk-ant-<kind>-…` key; broader than the default `anthropic-api-key` rule |
+| `apqa-anthropic-workspace-id` | `wrkspc_…` values |
+| `apqa-anthropic-workspace-env` | `ANTHROPIC_WORKSPACE_ID=` or `ANTHROPIC_API_KEY=` set to a literal, high-entropy value |
+| `apqa-cdp-api-key-name` | Coinbase CDP key names `organizations/<uuid>/apiKeys/<uuid>` |
+| `apqa-cdp-secret-env` | `CDP_API_KEY_SECRET`, `CDP_API_KEY_PRIVATE_KEY`, `CDP_WALLET_SECRET` and similar, set to a literal value. PEM private keys are covered by the default `private-key` rule. |
+| `apqa-evm-private-key` | A 32-byte hex key next to a key-like name (`PRIVATE_KEY`, `pk`, `signer_key`, …). A bare `0x` + 64-hex is **not** flagged, because the repo is full of EIP-3009 nonces and tx hashes. |
+| `apqa-wallet-mnemonic` | 12–24 lowercase words assigned to `mnemonic`, `seed_phrase` or `recovery_phrase` |
+
+**Allowlist policy.** Only obvious placeholders are allowlisted:
+- the `sk-ant-` prefix followed by `REDACTED`, `TESTKEY` or `xxx`;
+- the published Hardhat test mnemonic (`test test … junk`);
+- all-same-nibble dummy hex;
+- `node_modules/`, `dist/` and `package-lock.json`.
+
+Real-looking keys are never allowlisted by pattern. A reviewed false positive is pinned in `.gitleaksignore` by its **exact fingerprint** (`commit:file:rule:line`), with a comment explaining it. Test fixtures build fake keys at runtime, so no literal ends up in the repo.
+
+**Run it.**
+- Pre-commit: run `npm run hooks:install` once. It sets `core.hooksPath=.githooks`. The hook `scripts/hooks/pre-commit` runs `scripts/secret-scan.mjs --staged` and then `scripts/hooks/gitleaks-staged.sh`, which is `gitleaks git --staged --redact`; older binaries use `gitleaks protect --staged`. If gitleaks is not installed, the hook prints a clear SKIPPING message and does not block. Set `APQA_REQUIRE_GITLEAKS=1` to make a missing gitleaks fatal.
+- Staged scan on demand: `npm run secret-scan:gitleaks`.
+- Full history, all branches and tags: `npm run secret-scan:gitleaks:history`, which runs `gitleaks git --log-opts=--all --redact`.
+- CI: `.github/workflows/offline-ci.yml` checks out with `fetch-depth: 0`, installs the pinned binary, verifies its sha256, and runs the full-history scan with `--redact`. It uses no repository secrets and not `gitleaks-action`, because that action needs `GITHUB_TOKEN` on PR events.
+- Always report findings as **rule id + file + commit only**. Never paste the matched value. Do not rewrite history without an explicit decision. If a real secret is found, rotate it first.
+
+**History scan, 2026-10-16** (all refs, 28 commits including this branch): one finding, `stripe-access-token` in `test/guard.test.ts` @ `2503868`. It is a dummy, non-key value (11 uppercase letters) that tests the real-money guard. It is pinned by fingerprint in `.gitleaksignore`. After that, there are 0 findings.
