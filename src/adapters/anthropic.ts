@@ -99,11 +99,12 @@ export class AnthropicAdapter implements AgentAdapter {
       this.daily.check(worst / this.o.usdTwd);
       if (this.o.spendLedger.total90d() + worst > this.o.totalCapTwd) throw new BudgetCapError(`90-day cap NT$${this.o.totalCapTwd} would be exceeded`);
       const body = { model: this.o.model, max_tokens: this.o.maxTokens, system, tools: defs, messages, ...(this.o.varyTemperature ? { temperature } : {}) };
+      // transport failures abort the round (never judged as agent behaviour, never retried)
       const res = await this.o.http(url, {
         method: "POST",
         headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json", ...(this.#secrets.workspace ? { "anthropic-workspace-id": this.#secrets.workspace } : {}) },
         body: JSON.stringify(body),
-      });
+      }).catch((e: unknown) => { throw new Error(redact(`Anthropic API transport error: ${(e as Error).name} ${(e as NodeJS.ErrnoException).code ?? ""} ${(e as Error).message}`)); });
       if (res.status !== 200) throw new Error(redact(`Anthropic API ${res.status}: ${(await res.text()).slice(0, 500)}`));
       const r = (await res.json()) as MessagesResponse;
       const inT = r.usage?.input_tokens ?? 0, outT = r.usage?.output_tokens ?? 0;

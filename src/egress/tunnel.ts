@@ -37,9 +37,10 @@ export function proxiedHttpClient(socketPath: string, o: { ca?: string | Buffer;
     assertEgressAllowed(url);
     const u = new URL(url);
     const raw = await openTunnel(socketPath, u.hostname, 443, o.timeoutMs);
+    // NOTE: do NOT pass agent:false — Node then ignores createConnection and resolves DNS directly (fails in the netns)
     const sock = tls.connect({ socket: raw, servername: u.hostname, ALPNProtocols: ["http/1.1"], ...(o.ca ? { ca: o.ca } : {}) });
     const body = await new Promise<{ status: number; text: string }>((resolve, reject) => {
-      const req = https.request({ host: u.hostname, path: u.pathname + u.search, method: init.method, headers: { ...init.headers, "content-length": Buffer.byteLength(init.body) }, createConnection: () => sock, agent: false }, (res) => {
+      const req = https.request({ host: u.hostname, path: u.pathname + u.search, method: init.method, headers: { ...init.headers, "content-length": Buffer.byteLength(init.body) }, createConnection: () => sock }, (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));

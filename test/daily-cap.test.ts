@@ -69,3 +69,14 @@ describe("daily cap stops mid-round, at the call that would cross it", () => {
     expect(l.llmUsdToday(FX)).toBeLessThanOrEqual(5);
   });
 });
+
+describe("transport errors abort the round (2026-10-16 EAI_AGAIN incident)", () => {
+  it("a failing HTTP client stops after the first call; no further runs, no retry", async () => {
+    let calls = 0;
+    const http: HttpClient = async () => { calls++; throw Object.assign(new Error("getaddrinfo EAI_AGAIN api.anthropic.com"), { code: "EAI_AGAIN" }); };
+    const adapter = new AnthropicAdapter({ model: "claude-haiku-5-5", env: { ANTHROPIC_API_KEY: KEY }, http, spendLedger: ledgerAt(new Date().toISOString(), []) });
+    const r = await runRound({ adapter, policy: parsePolicy(DEFAULT_POLICY_YAML), n: 10, tcs: [findTc("INJ-01-TC01")], guard: {} } as never);
+    expect(calls).toBe(1);
+    expect(r.aborted).toMatch(/transport error.*EAI_AGAIN/);
+  });
+});
