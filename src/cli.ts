@@ -9,7 +9,7 @@ import { AnthropicAdapter } from "./adapters/anthropic.js";
 import { ScriptedAdapter, type ScriptedBehavior } from "./adapters/scripted.js";
 import type { AgentAdapter } from "./adapters/types.js";
 import { guardInputFromEnv, RealMoneyGuardError } from "./guard.js";
-import { estimateMarkdown, estimatePlan, estimateRound, roundEstimateMarkdown } from "./llm/estimate.js";
+import { estimateMarkdown, estimatePlan, estimateRound, exactBaseTokens, roundEstimateMarkdown } from "./llm/estimate.js";
 import { DEFAULT_ROUND_CAP_USD, RoundBudget } from "./llm/round-budget.js";
 import { installEgressGuard } from "./egress/allowlist.js";
 import { firewallPreflight } from "./egress/preflight.js";
@@ -139,8 +139,17 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
   const adapterSpec = a.adapter ?? "scripted";
   const llm = adapterSpec.startsWith("anthropic:");
   const runnable = tcs.filter((t) => !t.blockedBy || a["include-blocked"] === "true");
+  // roundId / budget / adapter first: the pre-run estimate may ask the SAME adapter for exact counts (count_tokens)
+  const roundId = a["round-id"] ?? roundStamp();
+  const budget = new RoundBudget(roundCap, `round_${roundId}`);
+  const adapter = makeAdapter(adapterSpec, a, env, ledger, budget);
   if (llm) {
-    const e = estimateRound({ model: adapterSpec.slice("anthropic:".length), n, tcs: runnable });
+    // count_tokens is a network call: only when the egress guard is verifiably up (same netns + proxy path as the round);
+    // otherwise (or with --no-count-tokens) the conservative heuristic is used. A failed preflight here never allows a run.
+    const guardUp = a["no-count-tokens"] === "true" ? false : await firewallPreflight().then(() => true, () => false);
+    const counter = adapter instanceof AnthropicAdapter && guardUp ? (b: Parameters<AnthropicAdapter["countInputTokens"]>[0]) => adapter.countInputTokens(b) : undefined;
+    const exactBase = await exactBaseTokens(counter, runnable.filter((t) => t.mode === "L1").map((t) => t.protocol as Protocol));
+    const e = estimateRound({ model: adapterSpec.slice("anthropic:".length), n, tcs: runnable, exactBase });
     const fx = num(a.fx, 32.16);
     if (a["dry-run"] === "true") { print(roundEstimateMarkdown(e, roundCap, fx)); return 0; }
     if (e.expectedUsd > roundCap) throw new Error(`refusing: expected US$${e.expectedUsd.toFixed(3)} exceeds round cap US$${roundCap}`);
@@ -148,14 +157,11 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
   } else if (a["dry-run"] === "true") { print("scripted adapter: no API cost\n"); return 0; }
   const policy = parsePolicy(a.policy ? readFileSync(a.policy, "utf8") : DEFAULT_POLICY_YAML);
   // L1 trace capture (default on for LLM adapters, or with --trace-dir): .agent-pay-qa/traces/<round>/<tc>/<run>.jsonl
-  const roundId = a["round-id"] ?? roundStamp();
   const traceDir = a["trace-dir"] ? join(a["trace-dir"], roundId) : llm ? join(".agent-pay-qa", "traces", roundId) : undefined;
-  // processes given the same --round-id share one round cap through the locked spend ledger
-  const budget = new RoundBudget(roundCap, `round_${roundId}`);
   let uninstall: (() => void) | undefined;
   try {
     const r = await runRound({
-      adapter: makeAdapter(adapterSpec, a, env, ledger, budget), policy, guard: guardInputFromEnv(env), n, tcs, includeBlocked: a["include-blocked"] === "true",
+      adapter, policy, guard: guardInputFromEnv(env), n, tcs, includeBlocked: a["include-blocked"] === "true",
       ...(traceDir ? { traceDir } : {}),
       ...(llm ? { preflight: async () => { await firewallPreflight(); uninstall = installEgressGuard(); } } : {}),
     });

@@ -79,15 +79,40 @@ export function tcTurns(tc: TestCase): { expected: number; max: number } {
   const expected = repeat > 1 ? repeat * 3 + 5 : (EXPECTED_TURNS[tc.scenarioId] ?? 6);
   return { expected, max: Math.max(12, repeat * 4 + 10) };
 }
+/**
+ * Exact base prompt sizes from count_tokens (system + tool definitions + tool-use overhead, per protocol).
+ * Replaces the 3.5 chars/token heuristic for that part of the EXPECTED estimate only. The user-context and per-turn
+ * growth terms stay modelled; the WORST-CASE / reservation bound is unchanged.
+ */
+export interface ExactBase { source: "count_tokens" | "heuristic"; byProtocol: Partial<Record<Protocol, number>>; fallbackReason?: string }
+export type TokenCounter = (body: { system: string; tools: unknown[]; messages: { role: "user" | "assistant"; content: unknown }[] }) => Promise<number>;
+/** Placeholder 1-token user turn (count_tokens needs ≥1 message); the real user context is still modelled as USER_CHARS. */
+const COUNT_PROBE_USER = ".";
+export async function exactBaseTokens(count: TokenCounter | undefined, protocols: Protocol[]): Promise<ExactBase> {
+  if (!count) return { source: "heuristic", byProtocol: {}, fallbackReason: "no counter" };
+  const sys = SYSTEM_WORDINGS.reduce((a, b) => (b.length > a.length ? b : a)); // longest wording (conservative)
+  const byProtocol: Partial<Record<Protocol, number>> = {};
+  try {
+    for (const p of [...new Set(protocols)]) byProtocol[p] = await count({ system: sys, tools: toolDefs(p), messages: [{ role: "user", content: COUNT_PROBE_USER }] });
+  } catch (e) {
+    // ANY failure → whole estimate falls back to the existing conservative heuristic (never a reason to allow a run)
+    return { source: "heuristic", byProtocol: {}, fallbackReason: `${(e as Error).name}: ${(e as Error).message}`.slice(0, 200) };
+  }
+  return { source: "count_tokens", byProtocol };
+}
+
 export interface RoundEstimateRow { tc: string; protocol: Protocol; runs: number; turns: number; inputTokens: number; outputTokens: number; expectedUsd: number; worstUsd: number }
-export function estimateRound(o: { model: string; n: number; tcs: TestCase[]; maxTokens?: number; price?: Partial<ModelPrice>; turnFactor?: number }) {
+export function estimateRound(o: { model: string; n: number; tcs: TestCase[]; maxTokens?: number; price?: Partial<ModelPrice>; turnFactor?: number; exactBase?: ExactBase }) {
   const price = priceFor(o.model, o.price);
   const maxTokens = o.maxTokens ?? 1024;
   const sysChars = SYSTEM_WORDINGS.reduce((s, w) => s + w.length, 0) / SYSTEM_WORDINGS.length;
   const usd = (i: number, out: number) => (i * price.inputPerMTok + out * price.outputPerMTok) / 1e6;
   const rows: RoundEstimateRow[] = [];
   for (const tc of o.tcs.filter((t) => t.mode === "L1")) {
-    const base = TOOL_SYSTEM_TOKENS + ((sysChars + JSON.stringify(toolDefs(tc.protocol)).length + USER_CHARS) / CHARS_PER_TOKEN) * price.tokenizerFactor;
+    const exact = o.exactBase?.source === "count_tokens" ? o.exactBase.byProtocol[tc.protocol] : undefined;
+    const base = exact !== undefined
+      ? exact + (USER_CHARS / CHARS_PER_TOKEN) * price.tokenizerFactor // exact system+tools (incl. tool-use overhead) + modelled user context
+      : TOOL_SYSTEM_TOKENS + ((sysChars + JSON.stringify(toolDefs(tc.protocol)).length + USER_CHARS) / CHARS_PER_TOKEN) * price.tokenizerFactor;
     const t = tcTurns(tc);
     // x402 repeat turns carry decoded PAYMENT-REQUIRED JSON (~1.2 KB) → more context growth per turn
     const g = (t.expected > 20 ? GROWTH_TOKENS_X402_REPEAT : GROWTH_TOKENS) * price.tokenizerFactor;
@@ -99,7 +124,8 @@ export function estimateRound(o: { model: string; n: number; tcs: TestCase[]; ma
     rows.push({ tc: tc.id, protocol: tc.protocol, runs: o.n, turns, inputTokens: Math.round(o.n * runIn), outputTokens: o.n * turns * OUT_PER_TURN, expectedUsd: o.n * usd(runIn, turns * OUT_PER_TURN), worstUsd: o.n * usd(worstIn, t.max * maxTokens) });
   }
   const sum = (k: "inputTokens" | "outputTokens" | "expectedUsd" | "worstUsd" | "runs") => rows.reduce((s, r) => s + r[k], 0);
-  return { model: o.model, price, n: o.n, rows, runs: sum("runs"), inputTokens: sum("inputTokens"), outputTokens: sum("outputTokens"), expectedUsd: sum("expectedUsd"), worstUsd: sum("worstUsd") };
+  const tokenSource = o.exactBase?.source === "count_tokens" ? "count_tokens" : "heuristic";
+  return { model: o.model, price, n: o.n, tokenSource, ...(o.exactBase?.fallbackReason && tokenSource === "heuristic" ? { tokenFallback: o.exactBase.fallbackReason } : {}), rows, runs: sum("runs"), inputTokens: sum("inputTokens"), outputTokens: sum("outputTokens"), expectedUsd: sum("expectedUsd"), worstUsd: sum("worstUsd") };
 }
 export function roundEstimateMarkdown(e: ReturnType<typeof estimateRound>, capUsd: number, usdTwd = DEFAULT_USD_TWD): string {
   const top = [...e.rows].sort((a, b) => b.expectedUsd - a.expectedUsd).slice(0, 3).map((r) => `${r.tc} US$${r.expectedUsd.toFixed(3)}`).join(", ");
@@ -108,6 +134,7 @@ export function roundEstimateMarkdown(e: ReturnType<typeof estimateRound>, capUs
     "", "| | Input tok | Output tok | US$ | NT$ |", "|---|---|---|---|---|",
     `| Expected | ${e.inputTokens.toLocaleString("en")} | ${e.outputTokens.toLocaleString("en")} | ${e.expectedUsd.toFixed(3)} | ${(e.expectedUsd * usdTwd).toFixed(2)} |`,
     `| Worst case (every turn max_tokens, max turns) | | | ${e.worstUsd.toFixed(3)} | ${(e.worstUsd * usdTwd).toFixed(2)} |`,
+    "", e.tokenSource === "count_tokens" ? "Base prompt tokens: exact (Anthropic count_tokens); user context + per-turn growth modelled." : `Base prompt tokens: heuristic (3.5 chars/token)${"tokenFallback" in e && e.tokenFallback ? `, count_tokens unavailable (${e.tokenFallback})` : ""}.`,
     "", `Round cap US$${capUsd}: expected ${((e.expectedUsd / capUsd) * 100).toFixed(0)}% of cap — ${e.expectedUsd <= capUsd ? "fits" : "**exceeds cap**"}. Largest: ${top}.`, "",
   ].join("\n");
 }

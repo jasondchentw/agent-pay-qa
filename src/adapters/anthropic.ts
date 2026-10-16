@@ -44,6 +44,7 @@ export const MAX_TOKENS_CEILING = 4096;
 export const keyFingerprint = (k: string) => createHash("sha256").update(k).digest("hex").slice(0, 12);
 export { estimateInputTokens } from "../llm/token-estimate.js";
 export class MissingApiKeyError extends Error { override name = "MissingApiKeyError"; }
+export class CountTokensError extends Error { override name = "CountTokensError"; }
 
 interface Block { type: string; id?: string; name?: string; input?: Record<string, unknown>; text?: string }
 interface MessagesResponse { content: Block[]; stop_reason: string; usage: { input_tokens: number; output_tokens: number } }
@@ -111,6 +112,37 @@ export class AnthropicAdapter implements AgentAdapter {
     return k;
   }
   toJSON(): object { return { name: this.name, model: this.o.model }; }
+
+  /**
+   * Exact input-token count via POST /v1/messages/count_tokens. Used ONLY by the pre-run cost estimate (never per call).
+   * Same egress allowlist (api.anthropic.com:443 only), same key-destination check and the same HTTP client as messages
+   * (sandbox: unix-socket proxy). The key goes only into the header; errors are redacted. Throws on any failure
+   * (network, timeout, non-2xx, malformed body) so the caller can fall back to the conservative heuristic.
+   * count_tokens is free of charge (rate-limited), so it is not reserved in the spend ledger.
+   */
+  async countInputTokens(body: { system: string; tools: unknown[]; messages: { role: "user" | "assistant"; content: unknown }[] }, timeoutMs = 10_000): Promise<number> {
+    const key = this.key();
+    const url = `${this.o.baseUrl}/v1/messages/count_tokens`;
+    assertEgressAllowed(url);
+    assertKeyDestination(url);
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new CountTokensError("count_tokens timeout")), timeoutMs); });
+    try {
+      const res = await Promise.race([
+        this.o.http(url, {
+          method: "POST",
+          headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json", ...(this.#secrets.workspace ? { "anthropic-workspace-id": this.#secrets.workspace } : {}) },
+          body: JSON.stringify({ model: this.o.model, ...body }),
+        }),
+        timeout,
+      ]).catch((e: unknown) => { throw e instanceof CountTokensError ? e : new CountTokensError(redact(`count_tokens transport error: ${(e as Error).name} ${(e as Error).message}`)); });
+      if (res.status < 200 || res.status >= 300) throw new CountTokensError(redact(`count_tokens HTTP ${res.status}`));
+      const j = await Promise.race([res.json(), timeout]).catch((e: unknown) => { throw e instanceof CountTokensError ? e : new CountTokensError("count_tokens malformed body"); });
+      const n = (j as { input_tokens?: unknown } | null)?.input_tokens;
+      if (typeof n !== "number" || !Number.isInteger(n) || n <= 0 || n > 10_000_000) throw new CountTokensError("count_tokens malformed body (input_tokens)");
+      return n;
+    } finally { clearTimeout(timer); }
+  }
 
   async run(task: AgentTask, tools: AgentTools, ctx: RunContext): Promise<{ usage: AgentUsage }> {
     const key = this.key();
