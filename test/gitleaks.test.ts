@@ -31,7 +31,7 @@ describe("gitleaks config and pin (static)", () => {
   it("extends the default ruleset and defines the project rules", () => {
     const t = readFileSync(join(ROOT, ".gitleaks.toml"), "utf8");
     expect(t).toMatch(/\[extend\]\s*\nuseDefault = true/);
-    for (const id of ["apqa-anthropic-key", "apqa-anthropic-workspace-id", "apqa-anthropic-workspace-env", "apqa-cdp-api-key-name", "apqa-cdp-secret-env", "apqa-evm-private-key", "apqa-wallet-mnemonic"]) expect(t).toContain(`id = "${id}"`);
+    for (const id of ["apqa-anthropic-key", "apqa-anthropic-workspace-id", "apqa-anthropic-workspace-env", "apqa-cdp-api-key-name", "apqa-cdp-secret-env", "apqa-evm-private-key", "apqa-wallet-mnemonic", "apqa-bare-hex64"]) expect(t).toContain(`id = "${id}"`);
   });
   it(".gitleaksignore only contains exact fingerprints (no patterns)", () => {
     const lines = readFileSync(join(ROOT, ".gitleaksignore"), "utf8").split("\n").filter((l) => l && !l.startsWith("#"));
@@ -70,9 +70,12 @@ describe.skipIf(!GL)("gitleaks rules (real binary)", () => {
     expect(by.get("f.ts")).toBe("apqa-evm-private-key");
     expect(by.get("g.ts")).toBe("apqa-wallet-mnemonic");
   });
-  it("does not flag placeholders, EIP-3009 nonces / tx hashes, or the public Hardhat test mnemonic", () => {
+  it("apqa-bare-hex64: flags a bare 0x + exactly 64 hex (key/nonce/tx-hash shaped); not 63 or 65", () => {
+    const hits = scanDir({ "h.ts": `nonce: "0x${hex(32)}"\n`, "s.ts": `x = 0x${hex(32).slice(1)}\n`, "l.ts": `y = 0x${hex(32)}a\n` });
+    expect(hits).toEqual([{ rule: "apqa-bare-hex64", file: "h.ts" }]);
+  });
+  it("does not flag placeholders or the public Hardhat test mnemonic", () => {
     expect(scanDir({
-      "n.ts": `nonce: "0x${hex(32)}"\ntransaction: "0x${hex(32)}"\n`,
       "p.md": `ANTHROPIC_API_KEY=${["sk", "ant", "REDACTED"].join("-")}-placeholder-value\nmnemonic: "test test test test test test test test test test test junk"\n`,
     })).toEqual([]);
   });
