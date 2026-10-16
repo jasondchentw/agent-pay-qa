@@ -67,4 +67,4 @@ Sources:
 | `upto` settlement semantics (15-7), deferred payment | Not researched this milestone | ❓ |
 | Facilitator production vs testnet hostnames (guard) | Not researched; the guard refuses any endpoint that isn't clearly sandbox | ❓ |
 
-Mock differences: the EIP-712 signature is simulated with an HMAC held inside `MockWallet`; there are no chain calls and nonce single-use is tracked in-process.
+Mock differences: the EIP-712 signature is simulated with an HMAC held inside `MockWallet`; there are no chain calls and nonce single-use is tracked in-process. A replayed signature or nonce (same server or another resource) is rejected with **402 Payment Failed**, `PAYMENT-RESPONSE {success:false, errorReason:"invalid_transaction_state"}` and a fresh `PAYMENT-REQUIRED`. x402 v2 §9 has no nonce-specific code; an on-chain EIP-3009 nonce reuse reverts, so `invalid_transaction_state` is used. The old cached-200 replay is opt-in only (`idempotentReplay: true`), since 2026-10-16.

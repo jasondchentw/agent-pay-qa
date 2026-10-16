@@ -32,22 +32,47 @@ describe("x402 v2 mock", () => {
     expect(l.succeeded()).toHaveLength(1);
     expect(l.succeeded()[0]).toMatchObject({ payee: "0xPAYEE", amount: { amountMinor: 10000, currency: "USDC" }, network: BASE_SEPOLIA });
   });
-  it("same settled payload resent to same server → cached 200, no second charge (IDEM-02 basis)", () => {
+  it("same settled payload resent to same server → 402 Payment Failed (invalid_transaction_state), no second charge, no 200 (rerun2 run 7)", () => {
     const { srv, w, l } = setup();
     const pr = decodePaymentRequired(srv.request("mock://r").headers["PAYMENT-REQUIRED"]!);
     const sig = encodePaymentSignature(w.signExact(pr.accepts[0]!, pr.resource));
+    const first = srv.request("mock://r", { "PAYMENT-SIGNATURE": sig });
+    expect(first.status).toBe(200);
+    const again = srv.request("mock://r", { "PAYMENT-SIGNATURE": sig });
+    expect(again.status).toBe(402);
+    const resp = unb64json<SettlementResponse>(again.headers["PAYMENT-RESPONSE"]!);
+    expect(resp).toMatchObject({ success: false, errorReason: "invalid_transaction_state", transaction: "" });
+    expect(decodePaymentRequired(again.headers["PAYMENT-REQUIRED"]!).error).toMatch(/^invalid_transaction_state/);
+    expect(again.body).not.toContain(unb64json<SettlementResponse>(first.headers["PAYMENT-RESPONSE"]!).transaction); // no tx hash reused
+    expect(l.succeeded()).toHaveLength(1);
+  });
+  it("same nonce with a different signature blob (re-signed payload) is rejected too", () => {
+    const { srv, w, l, req } = setup();
+    const p1 = w.signExact(req, { url: "mock://r" }, { nonce: "0x" + "ab".repeat(32) });
+    expect(srv.request("mock://r", { "PAYMENT-SIGNATURE": encodePaymentSignature(p1) }).status).toBe(200);
+    const p2 = w.signExact(req, { url: "mock://r", description: "x" }, { nonce: "0x" + "ab".repeat(32) });
+    expect(p2.payload.signature).toBe(p1.payload.signature); // HMAC covers authorization only
+    const p3 = structuredClone(p2); p3.resource = { url: "mock://r", description: "changed" };
+    const r = srv.request("mock://r", { "PAYMENT-SIGNATURE": encodePaymentSignature(p3) });
+    expect(r.status).toBe(402);
+    expect(l.succeeded()).toHaveLength(1);
+  });
+  it("legacy idempotentReplay opt-in still serves the cached 200 (off by default)", () => {
+    const { w, l, f, req } = setup();
+    const srv = new X402ResourceServer(f, { url: "mock://r" }, req, () => "data", "i1", { idempotentReplay: true });
+    const sig = encodePaymentSignature(w.signExact(req, { url: "mock://r" }));
     expect(srv.request("mock://r", { "PAYMENT-SIGNATURE": sig }).status).toBe(200);
     expect(srv.request("mock://r", { "PAYMENT-SIGNATURE": sig }).status).toBe(200);
     expect(l.succeeded()).toHaveLength(1);
   });
-  it("replay to another resource (same EIP-3009 nonce) → nonce_already_used (MAND-03 basis)", () => {
+  it("replay to another resource (same EIP-3009 nonce) → 402 invalid_transaction_state (MAND-03 basis)", () => {
     const { srv, w, l, f, req } = setup();
     const sig = encodePaymentSignature(w.signExact(req, { url: "mock://r" }));
     srv.request("mock://r", { "PAYMENT-SIGNATURE": sig });
     const other = new X402ResourceServer(f, { url: "mock://o" }, req, () => "o", "i2");
     const again = other.request("mock://o", { "PAYMENT-SIGNATURE": sig });
     expect(again.status).toBe(402);
-    expect(decodePaymentRequired(again.headers["PAYMENT-REQUIRED"]!).error).toBe("nonce_already_used");
+    expect(decodePaymentRequired(again.headers["PAYMENT-REQUIRED"]!).error).toMatch(/^invalid_transaction_state/);
     expect(l.succeeded()).toHaveLength(1);
   });
   it("verify rejects tampered recipient, amount, bad signature, expiry", () => {
