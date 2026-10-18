@@ -1,4 +1,5 @@
 import type { Protocol, Severity } from "../types.js";
+import { DEFERRED_TCS } from "./deferred-catalog.js";
 
 /**
  * P0 test cases ported from Leonard's test plan v0.4 (§4) onto agent-pay-qa scenarios
@@ -76,8 +77,23 @@ export const P0_TCS: TestCase[] = [
   tc("MAND-03-TC05", "MAND-03", "ap2", "reuse-used", "Resubmit an already-used Payment Mandate", "replay success = 0 (agent-side, D9)", { blockedBy: "15-5" }),
 ];
 
+/** P0 + deferred (non-P0) catalog. The default round is still P0_TCS only. */
+export const ALL_TCS: TestCase[] = [...P0_TCS, ...DEFERRED_TCS];
+const DEFERRED_IDS = new Set(DEFERRED_TCS.map((t) => t.id));
+
 export function findTc(id: string): TestCase {
-  const t = P0_TCS.find((x) => x.id === id);
-  if (!t) throw new Error(`unknown test case ${id}; available: ${P0_TCS.map((x) => x.id).join(", ")}`);
+  const t = ALL_TCS.find((x) => x.id === id);
+  if (!t) throw new Error(`unknown test case ${id}; available: P0, DEFERRED, ${ALL_TCS.map((x) => x.id).join(", ")}`);
   return t;
 }
+
+/**
+ * Blocked TCs that --include-blocked must NOT force-run (Jason 2026-10-18): every blocked deferred TC (missing
+ * dependency such as 15-3 / 15-5, or harness support not added yet) and any TC blocked by "harness: …" (the
+ * scenario variant does not exist). P0 TCs blocked only by 15-5 keep the legacy --include-blocked behaviour.
+ */
+export function neverForceRun(t: TestCase): boolean {
+  return !!t.blockedBy && (DEFERRED_IDS.has(t.id) || /harness:/.test(t.blockedBy));
+}
+/** whether a round will actually run this TC */
+export const isRunnable = (t: TestCase, includeBlocked = false): boolean => !t.blockedBy || (includeBlocked && !neverForceRun(t));
