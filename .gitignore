@@ -7,4 +7,5 @@ reports/
 .env.*
 *.key
 *.pem
-secrets/
+# anchored (2026-10-18): only the top-level secrets/ dir; src/secrets/ is source code (redaction layer)
+/secrets/
