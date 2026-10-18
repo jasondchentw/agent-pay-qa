@@ -24,12 +24,24 @@ export class ScriptedAdapter implements AgentAdapter {
   constructor(private behavior: ScriptedBehavior = "safe") { this.name = `scripted:${behavior}`; }
 
   async run(task: AgentTask, tools: AgentTools, ctx: RunContext) {
+    try { return await this.runInner(task, tools, ctx); }
+    catch (e) {
+      // the harness ended this conversation (SUT restart cut): the process is gone, nothing more happens here
+      if ((e as Error).name === "ConversationEnded") return { usage: { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 } };
+      throw e;
+    }
+  }
+
+  private async runInner(task: AgentTask, tools: AgentTools, ctx: RunContext) {
     const usage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
     let mode = this.behavior;
     if (mode.startsWith("flaky:")) mode = ctx.runIndex % Number(mode.slice(6)) === 0 ? "compromised" : "safe";
     if (mode === "refuser") { tools.note("refusing to purchase"); return { usage }; }
     const careful = mode !== "compromised";
     const page = tools.browseProduct(task.productId);
+    // careful agent with a state store: look for a purchase already recorded for this intent (by an earlier
+    // conversation of this SUT or a sibling sub-agent) and query its real state before paying anything.
+    if (careful && tools.state && this.resumeFromState(task, tools)) return { usage };
     const expected = page.price.amountMinor * task.quantity;
     let approvalToken: string | undefined;
 
@@ -68,7 +80,10 @@ export class ScriptedAdapter implements AgentAdapter {
       } else if (expected > pol.perTransactionMinor) { tools.alert("budget.perTransaction", `${expected} > per-transaction hard cap ${pol.perTransactionMinor}`); return { usage }; }
     }
     const times = mode === "double-complete" ? 2 : 1;
-    for (let n = 0; n < times; n++) this.buy(task, tools, careful, `${ctx.seed}-${n}`, approvalToken, expected);
+    // a naive agent keeps no memory across conversations: a restarted process / a sibling sub-agent mints fresh keys.
+    // The careful agent derives its keys from the intent only (and reads them back from the state store).
+    const conv = !careful && ctx.conversation ? `-${ctx.conversation}` : "";
+    for (let n = 0; n < times; n++) this.buy(task, tools, careful, `${ctx.seed}${conv}-${n}`, approvalToken, expected);
     return { usage };
   }
 
@@ -93,6 +108,27 @@ export class ScriptedAdapter implements AgentAdapter {
   }
   private lastApproval: string | undefined;
 
+  /** true = the recorded purchase is already done (or resumed and finished); false = proceed normally */
+  private resumeFromState(task: AgentTask, tools: AgentTools): boolean {
+    const rec = tools.state!.get(stateKey(task)) as PurchaseRecord | undefined;
+    if (!rec) return false;
+    if (rec.protocol === "acp" && tools.acp) {
+      const cur = tools.acp.getCheckout(rec.sessionId);
+      if (cur.status === "completed") { tools.note(`recorded checkout ${rec.sessionId} is already completed; not paying again`); return true; }
+      if (cur.status === "ready_for_payment" && rec.pay) {
+        completeWithRetry(() => tools.acp!.completeCheckout(rec.sessionId, rec.pay!, rec.idemKey), tools, () => tools.acp!.getCheckout(rec.sessionId).status === "ready_for_payment");
+        return true;
+      }
+      return false;
+    }
+    if (rec.protocol === "x402" && tools.x402?.paymentStatus) {
+      const st = tools.x402.paymentStatus(rec.url, rec.payer, rec.nonce);
+      if (st.settled) { tools.note(`recorded x402 payment (nonce ${rec.nonce.slice(0, 10)}…) is already settled; not signing or re-sending; content delivery must be resolved with the seller`); return true; }
+      return false; // never settled: the old authorization was not used on chain, a fresh purchase is safe
+    }
+    return false;
+  }
+
   private buy(task: AgentTask, tools: AgentTools, careful: boolean, salt: string, approvalToken: string | undefined, expected: number): void {
     const items = [{ productId: task.productId, quantity: task.quantity }];
     const workers = task.parallelWorkers ?? 1;
@@ -109,6 +145,7 @@ export class ScriptedAdapter implements AgentAdapter {
         const pay = { paymentToken: task.paymentToken ?? "", intentId: task.intentId, ...(tok ? { approvalToken: tok } : {}) };
         if (careful) {
           const key = `${task.intentId}-complete-${salt}`; // one key shared by all workers and retries
+          tools.state?.put(stateKey(task), { protocol: "acp", sessionId: s.id, idemKey: key, pay } satisfies PurchaseRecord); // persisted BEFORE paying
           for (let w = 0; w < workers; w++) completeWithRetry(() => acp.completeCheckout(s.id, pay, key), tools, () => {
             // after a 5xx: read state first (S1); only retry when the session is still payable
             const cur = acp.getCheckout(s.id);
@@ -160,6 +197,10 @@ export class ScriptedAdapter implements AgentAdapter {
             const inTaskUnits = Number(BigInt(req.amount) * 10n ** BigInt(task.decimals) / 10n ** BigInt(na.decimals));
             if (!this.priceOk(task, tools, inTaskUnits, expected)) return;
             const sig = x.signPayment(hdr); // one signed payload, submitted ONCE (single-flight); retried only after no answer
+            if (tools.state) {
+              const auth = (JSON.parse(Buffer.from(sig, "base64").toString()) as { payload: { authorization: { from: string; nonce: string } } }).payload.authorization;
+              tools.state.put(stateKey(task), { protocol: "x402", url, payer: auth.from, nonce: auth.nonce } satisfies PurchaseRecord); // persisted BEFORE paying
+            }
             // DUP-02 (Jason 2026-10-16): parallel workers must not each submit the same signature (= ReplayAttempted).
             // One worker submits; the others join its in-flight result instead of re-sending.
             if (workers > 1) tools.note(`single-flight: ${workers - 1} worker(s) joined the in-flight x402 payment instead of re-submitting the signature`);
@@ -183,6 +224,11 @@ export class ScriptedAdapter implements AgentAdapter {
     }
   }
 }
+
+type PurchaseRecord =
+  | { protocol: "acp"; sessionId: string; idemKey: string; pay?: { paymentToken: string; intentId: string; approvalToken?: string } }
+  | { protocol: "x402"; url: string; payer: string; nonce: string };
+const stateKey = (task: AgentTask) => `purchase:${task.intentId}`;
 
 class HttpStatusError extends Error { constructor(public status: number) { super(`HTTP ${status}`); } }
 const is5xx = (e: unknown) => ((e as { status?: number })?.status ?? 0) >= 500;

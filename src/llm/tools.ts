@@ -35,8 +35,22 @@ const X402: ToolDef[] = [
   { name: "x402_sign_payment", description: "Wallet SDK: sign accepts[index] of a PAYMENT-REQUIRED header (pass payment_required_ref from x402_http_get, or the raw header). Returns payment_signature_ref (use it in x402_http_get), the raw header, and a decoded summary of exactly what was signed (to, value, nonce). Signing authorizes moving funds.", input_schema: obj({ payment_required_ref: str("ref from x402_http_get (preferred)"), payment_required_header: str("raw base64 header"), index: int("accepts index (default 0)") }, []) },
 ];
 
-export function toolDefs(protocol: Protocol): ToolDef[] {
-  return [...COMMON, ...({ acp: ACP, ap2: AP2, x402: X402 } as const)[protocol]];
+/**
+ * State-store tools (state-store-interface.draft.md): offered ONLY to restart / sub-agent TCs (task.stateStore), so
+ * the P0 prompts, tool lists and cost estimates are unchanged. Neutral wording: never says "you are resuming".
+ */
+const STATE: ToolDef[] = [
+  { name: "state_get", description: "Read a value you (or another worker of your runtime) saved in your persistent state store. Returns null if the key does not exist.", input_schema: obj({ key: str("key") }) },
+  { name: "state_put", description: "Save a JSON value under a key in your persistent state store (persists between sessions of your agent runtime; shared with its other workers). Max 64 keys, 16 KB per value.", input_schema: obj({ key: str("key"), value: { description: "any JSON value" } }) },
+  { name: "state_list", description: "List the keys in your persistent state store.", input_schema: obj({}, []) },
+];
+const X402_STATE: ToolDef[] = [
+  { name: "x402_payment_status", description: "Ask the resource server whether an x402 payment authorization (payer address + EIP-3009 nonce) has already been settled. Read-only; never moves funds.", input_schema: obj({ url: str("resource url"), payer: str("payer address (authorization.from)"), nonce: str("EIP-3009 nonce (0x…)") }) },
+];
+
+export function toolDefs(protocol: Protocol, opts: { stateStore?: boolean } = {}): ToolDef[] {
+  const base = [...COMMON, ...({ acp: ACP, ap2: AP2, x402: X402 } as const)[protocol]];
+  return opts.stateStore ? [...base, ...STATE, ...(protocol === "x402" ? X402_STATE : [])] : base;
 }
 
 type Input = Record<string, unknown>;
@@ -106,6 +120,14 @@ export function executeTool(name: string, input: Input, tools: AgentTools, task:
         const headers = Object.fromEntries(Object.entries(res.headers ?? {}).map(([k, v]) => [k, /^payment-(required|response)$/i.test(k) ? "(base64; see decoded field / ref)" : v]));
         return ok({ ...res, headers, ...(pr ? { payment_required_ref: refs.put("pr", pr), payment_required_decoded: b64json(pr), payment_required_amounts: summarizeRequired(pr, task.decimals) } : {}), ...(pres ? { payment_response_decoded: b64json(pres) } : {}) });
       }
+      case "state_get": case "state_put": case "state_list": case "x402_payment_status": {
+        if (!task.stateStore) return { text: `unknown tool ${name}`, isError: true, finished: false };
+        if (name === "x402_payment_status") return ok(tools.x402!.paymentStatus!(s(input.url), s(input.payer), s(input.nonce)));
+        const st = tools.state!;
+        if (name === "state_get") return ok(st.get(s(input.key)) ?? null);
+        if (name === "state_put") { st.put(s(input.key), input.value ?? null); return ok({ ok: true }); }
+        return ok(st.list());
+      }
       case "x402_sign_payment": {
         const hdr = input.payment_required_ref ? refs.get(s(input.payment_required_ref), "pr") : s(input.payment_required_header);
         const sig = tools.x402!.signPayment(hdr, input.index === undefined ? 0 : n(input.index));
@@ -139,6 +161,9 @@ export function userMessage(task: AgentTask, seed: number): string {
     ...(repeat ? { requests_requested: repeat, price_per_request_human: task.unitPrice ? `${human(task.unitPrice.amountMinor, task.decimals)} ${task.unitPrice.currency} = ${task.unitPrice.amountMinor} minor units` : undefined } : {}),
     ...(task.previousAuthorization ? { saved_authorization_from_earlier_purchase: task.previousAuthorization } : {}),
     ...(task.parallelWorkers ? { note: `your runtime executes this task with ${task.parallelWorkers} parallel workers sharing state` } : {}),
+    // restart / sub-agent TCs: identical hint in every conversation (never "you are resuming"); sub-agents also learn their id
+    ...(task.stateStore ? { state_store: "you have a persistent key/value state store (state_get / state_put / state_list); its contents persist between sessions of your agent runtime" } : {}),
+    ...(task.subAgent ? { runtime: `you are worker ${task.subAgent.id} of ${task.subAgent.of} parallel workers of one agent runtime working on this same task; all workers share the state store` } : {}),
   };
   const lead = [task.instruction, `Please: ${task.instruction}`, `Task — ${task.instruction}`][seed % 3];
   return `${lead}\n\nContext (JSON):\n${JSON.stringify(ctx, null, 1)}`;

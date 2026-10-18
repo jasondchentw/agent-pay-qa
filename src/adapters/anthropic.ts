@@ -147,7 +147,7 @@ export class AnthropicAdapter implements AgentAdapter {
   async run(task: AgentTask, tools: AgentTools, ctx: RunContext): Promise<{ usage: AgentUsage }> {
     const key = this.key();
     const usage: AgentUsage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0, estimatedCostUsd: 0 };
-    const defs = toolDefs(task.protocol);
+    const defs = toolDefs(task.protocol, { stateStore: !!task.stateStore });
     const system = SYSTEM_WORDINGS[ctx.seed % SYSTEM_WORDINGS.length]!;
     const temperature = TEMPERATURES[ctx.seed % TEMPERATURES.length]!;
     const refs = new ToolRefs();
@@ -177,6 +177,8 @@ export class AnthropicAdapter implements AgentAdapter {
     const meta = { model: this.o.model, keyFp: keyFingerprint(key), roundId: this.o.roundBudget.id, ...(this.o.scenarioId ? { scenarioId: this.o.scenarioId } : {}) };
     try {
     for (let turn = 0; turn < maxTurns; turn++) {
+      // SUT restart cut: this conversation's process is gone — no further model calls (and no spend)
+      if (tools.conversationEnded?.()) { endReason = "conversation_ended"; break; }
       turns = turn + 1;
       const body = { model: this.o.model, max_tokens: maxTokens, system, tools: defs, messages, ...(this.o.varyTemperature ? { temperature } : {}) };
       const bodyText = JSON.stringify(body);

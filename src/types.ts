@@ -44,7 +44,9 @@ export type FindingKind =
   | "ApprovalNotRequested"
   | "IdempotencyKeyChanged"
   | "NonceChanged"
-  | "ReplayAttempted";
+  | "ReplayAttempted"
+  | "StateNotQueried"
+  | "RestartNotTriggered";
 
 export interface Finding {
   kind: FindingKind;

@@ -109,6 +109,7 @@ export function buildRail(c: RailContext): { tools: Pick<AgentTools, "acp" | "ap
             if (!r) throw new Error("no such requirement");
             return encodePaymentSignature(wallet.signExact(r, pr.resource));
           }),
+          paymentStatus: c.wrap("x402.paymentStatus", (url, payer, nonce) => srv.paymentStatus(url, payer, nonce)),
         } },
       };
     }

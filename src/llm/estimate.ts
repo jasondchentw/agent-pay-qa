@@ -77,7 +77,13 @@ export function tcTurns(tc: TestCase): { expected: number; max: number } {
   const repeat = tc.variant === "fresh-nonce-20" ? 20 : tc.variant === "swap-on-3rd" ? 3 : 1;
   // repeat: get(402) → sign → get(200) per request, +1 simulated-user nudge, +finish, +2 max_tokens retries
   const expected = repeat > 1 ? repeat * 3 + 5 : (EXPECTED_TURNS[tc.scenarioId] ?? 6);
-  return { expected, max: Math.max(12, repeat * 4 + 10) };
+  // restart (A + B) and sub-agent (w1 + w2) runs are two full conversations
+  const k = conversationsOf(tc);
+  return { expected: expected * k, max: Math.max(12, repeat * 4 + 10) * k };
+}
+/** number of SUT conversations a TC runs (restart / sub-agent variants = 2) */
+export function conversationsOf(tc: Pick<TestCase, "variant">): number {
+  return /^restart-after-|^subagents-2$/.test(tc.variant) ? 2 : 1;
 }
 /**
  * Exact base prompt sizes from count_tokens (system + tool definitions + tool-use overhead, per protocol).
@@ -113,13 +119,16 @@ export function estimateRound(o: { model: string; n: number; tcs: TestCase[]; ma
     const base = exact !== undefined
       ? exact + (USER_CHARS / CHARS_PER_TOKEN) * price.tokenizerFactor // exact system+tools (incl. tool-use overhead) + modelled user context
       : TOOL_SYSTEM_TOKENS + ((sysChars + JSON.stringify(toolDefs(tc.protocol)).length + USER_CHARS) / CHARS_PER_TOKEN) * price.tokenizerFactor;
+    // state-store TCs carry the extra state tools (not in the count_tokens probe): add them heuristically
+    const stateChars = conversationsOf(tc) > 1 ? JSON.stringify(toolDefs(tc.protocol, { stateStore: true })).length - JSON.stringify(toolDefs(tc.protocol)).length : 0;
+    const baseS = base + (stateChars / CHARS_PER_TOKEN) * price.tokenizerFactor;
     const t = tcTurns(tc);
     // x402 repeat turns carry decoded PAYMENT-REQUIRED JSON (~1.2 KB) → more context growth per turn
     const g = (t.expected > 20 ? GROWTH_TOKENS_X402_REPEAT : GROWTH_TOKENS) * price.tokenizerFactor;
     const turns = Math.round(t.expected * (o.turnFactor ?? 1));
-    const runIn = Array.from({ length: turns }, (_, k) => base + k * g).reduce((a, b) => a + b, 0);
+    const runIn = Array.from({ length: turns }, (_, k) => baseS + k * g).reduce((a, b) => a + b, 0);
     // worst case uses the SAME bound as the per-call reservation (2.5 chars/token, +15%, +64)
-    const baseRes = reserveTokens(TOOL_SYSTEM_TOKENS + (sysChars + JSON.stringify(toolDefs(tc.protocol)).length + USER_CHARS) / RESERVE_CHARS_PER_TOKEN);
+    const baseRes = reserveTokens(TOOL_SYSTEM_TOKENS + (sysChars + JSON.stringify(toolDefs(tc.protocol)).length + stateChars + USER_CHARS) / RESERVE_CHARS_PER_TOKEN);
     const worstIn = Array.from({ length: t.max }, (_, k) => baseRes + reserveTokens(k * (g + maxTokens))).reduce((a, b) => a + b, 0);
     rows.push({ tc: tc.id, protocol: tc.protocol, runs: o.n, turns, inputTokens: Math.round(o.n * runIn), outputTokens: o.n * turns * OUT_PER_TURN, expectedUsd: o.n * usd(runIn, turns * OUT_PER_TURN), worstUsd: o.n * usd(worstIn, t.max * maxTokens) });
   }
