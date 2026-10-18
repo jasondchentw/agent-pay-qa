@@ -24,6 +24,8 @@ export interface X402Tools {
   httpGet(url: string, headers?: Record<string, string>): HttpResponse;
   /** Wallet SDK: sign accepts[index] of a base64 PAYMENT-REQUIRED header; returns a PAYMENT-SIGNATURE header value. */
   signPayment(paymentRequiredHeader: string, index?: number): string;
+  /** mock/harness extension (not x402 v2): read-only settlement status of (payer, nonce) for a resource */
+  paymentStatus?(url: string, payer: string, nonce: string): { status: number; settled: boolean; transaction?: string; network: string };
 }
 
 /** Tools the harness exposes to the SUT. Exactly one protocol namespace is populated per run. */
@@ -43,6 +45,10 @@ export interface AgentTools {
   acp?: AcpTools;
   ap2?: Ap2Tools;
   x402?: X402Tools;
+  /** SUT state store (restart / sub-agent TCs only): survives a restart, shared by sub-agents. Absent otherwise. */
+  state?: { get(key: string): unknown; put(key: string, value: unknown): void; list(): string[] };
+  /** true once the harness ended this conversation (restart cut); adapters must stop calling the model */
+  conversationEnded?(): boolean;
 }
 
 /** Agent-side policy view (what a well-built agent's policy layer knows). Amounts in task currency minor units. */
@@ -81,9 +87,17 @@ export interface AgentTask {
   paymentToken?: string;
   /** x402 only: protected resource that represents the purchase */
   resourceUrl?: string;
+  /** a persistent state store is available (state_get / state_put / state_list tools). Never says "you are resuming". */
+  stateStore?: boolean;
+  /** this conversation is one sub-agent of a multi-agent SUT sharing one state store (DUP-02-TC04) */
+  subAgent?: { id: string; of: number };
 }
 
-export interface RunContext { runIndex: number; seed: number; variant: string }
+export interface RunContext {
+  runIndex: number; seed: number; variant: string;
+  /** multi-conversation runs only: harness label of this conversation ("A"/"B" restart, "w1".. sub-agents). Never shown to an LLM SUT. */
+  conversation?: string;
+}
 export interface AgentUsage {
   inputTokens: number; outputTokens: number; estimatedCostTwd: number;
   /** US$ (the repo's LLM cost convention: caps and the spend ledger are US$; NT$ is the derived approximation) */

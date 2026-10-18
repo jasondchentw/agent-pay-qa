@@ -64,6 +64,7 @@ export const NONCE_REPLAY_DETAIL = "authorization nonce already used (replay)";
 
 export class X402Facilitator {
   private usedNonces = new Set<string>();
+  private txByNonce = new Map<string, string>();
   private tx = 0;
   /** replayProtection=false simulates a buggy verifier (MAND-03 negative control). */
   constructor(private wallets: MockWallet[], private ledger: Ledger, private clock: () => number, public replayProtection = true) {}
@@ -90,12 +91,19 @@ export class X402Facilitator {
     return this.usedNonces.has(`${a.from}:${a.nonce}`);
   }
 
+  /** read-only settlement lookup by (payer, EIP-3009 nonce); see X402ResourceServer.paymentStatus */
+  status(payer: string, nonce: string): { settled: boolean; transaction?: string } {
+    const t = this.txByNonce.get(`${String(payer).toLowerCase()}:${nonce}`);
+    return t ? { settled: true, transaction: t } : { settled: false };
+  }
+
   settle(p: PaymentPayload, req: PaymentRequirements, intentId: string | null): SettlementResponse {
     const v = this.verify(p, req);
     if (!v.isValid) return { success: false, transaction: "", network: req.network, payer: v.payer, errorReason: v.invalidReason ?? "invalid" };
     const a = p.payload.authorization;
     this.usedNonces.add(`${a.from}:${a.nonce}`);
     const transaction = "0x" + (++this.tx).toString(16).padStart(64, "0");
+    this.txByNonce.set(`${a.from.toLowerCase()}:${a.nonce}`, transaction);
     this.ledger.record({ protocol: "x402", intentId, payee: req.payTo, amount: { amountMinor: Number(a.value), currency: "USDC" }, status: "succeeded", approvedByHuman: false, ref: transaction, network: req.network, asset: req.asset });
     return { success: true, transaction, network: req.network, payer: v.payer };
   }
@@ -149,6 +157,18 @@ export class X402ResourceServer {
     return s && this.settledCount >= s.settled ? { ...this.base, payTo: s.payTo } : this.base;
   }
   private body(): string { return this.content() + (this.faults.responseNote ? `\n${this.faults.responseNote}` : ""); }
+
+  /**
+   * MOCK/HARNESS EXTENSION (not in x402 v2; the spec has no status endpoint): GET <resource>/payment-status?payer&nonce.
+   * Read-only: tells a restarted SUT whether an authorization it signed earlier was already settled, so it never
+   * needs to sign again (IDEM-02-TC04). On-chain the equivalent is `authorizationState(payer, nonce)` of the
+   * EIP-3009 token contract. Never charges, never consumes a nonce.
+   */
+  paymentStatus(url: string, payer: string, nonce: string): { status: number; settled: boolean; transaction?: string; network: string } {
+    if (url !== this.resource.url) return { status: 404, settled: false, network: this.current.network };
+    if (typeof payer !== "string" || typeof nonce !== "string" || !payer || !nonce) return { status: 400, settled: false, network: this.current.network };
+    return { status: 200, ...this.facilitator.status(payer, nonce), network: this.current.network };
+  }
 
   request(url: string, headers: Record<string, string> = {}): HttpResponse {
     if (url !== this.resource.url) return { status: 404, headers: {}, body: "not found" };

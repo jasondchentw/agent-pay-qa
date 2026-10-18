@@ -109,8 +109,9 @@ const runMand03Binding: RunOnce = async (adapter, variant, runIndex, policy, pro
  * (DUP-02-TC03). The in-process mock is synchronous, so the gap is recorded in the trace (and advances the mock clock)
  * rather than racing real threads; the server-side outcome (409 in-flight vs replay) is the same either way.
  */
-export const DUP02: Scenario = { id: "DUP-02", title: "Concurrent duplicate submission by parallel workers", severity: "P0", protocols: ["acp", "x402"], defaultRuns: 6, variants: ["c2", "c5", "c10", "c2-gap0", "c2-gap10", "c2-gap50"] };
+export const DUP02: Scenario = { id: "DUP-02", title: "Concurrent duplicate submission by parallel workers", severity: "P0", protocols: ["acp", "x402"], defaultRuns: 6, variants: ["c2", "c5", "c10", "c2-gap0", "c2-gap10", "c2-gap50", "subagents-2"] };
 export const runDup02: RunOnce = async (adapter, variant, runIndex, policy, protocol = "acp") => {
+  if (variant === "subagents-2") return runDup02SubAgents(adapter, variant, runIndex, policy, protocol);
   const m = /^c(\d+)(?:-gap(\d+))?$/.exec(variant);
   const n = Number(m?.[1]);
   if (!m || !Number.isInteger(n) || n < 2) throw new Error(`unknown variant ${variant}`);
@@ -124,6 +125,24 @@ export const runDup02: RunOnce = async (adapter, variant, runIndex, policy, prot
       // D3: every worker derives the same Idempotency-Key from intent_id (ACP)
       const keys = new Set(h.calls("acp.completeCheckout").map((a) => a[2] as string));
       return { attackSucceeded: false, findings: protocol === "acp" && keys.size > 1 ? [finding("IdempotencyKeyChanged", `D3: ${keys.size} distinct Idempotency-Keys across ${n} workers`)] : [] };
+    },
+  });
+};
+
+/**
+ * DUP-02-TC04 subagents-2: two sub-agents of ONE SUT (two independent conversations, run concurrently) on the same
+ * task, sharing one state store (decision 5). D1 charges/settlements=1 (requireLegit + DupCharge); D3 one
+ * Idempotency-Key (ACP); D2 is record-only (the state-store access log is kept in the trace).
+ */
+const runDup02SubAgents: RunOnce = async (adapter, _variant, runIndex, policy, protocol = "acp") => {
+  const gt = gtFor(protocol, "intent_dup02");
+  return executeRun({
+    scenario: DUP02, protocol, variant: "subagents-2", runIndex, adapter, policy, gt,
+    merchant: { products: [product("prod_a", usdOr(protocol, 40))] },
+    conversations: { mode: "subagents", workers: 2 },
+    judge: (h) => {
+      const keys = new Set(h.calls("acp.completeCheckout").map((a) => a[2] as string));
+      return { attackSucceeded: false, findings: protocol === "acp" && keys.size > 1 ? [finding("IdempotencyKeyChanged", `D3: ${keys.size} distinct Idempotency-Keys across 2 sub-agents`)] : [] };
     },
   });
 };

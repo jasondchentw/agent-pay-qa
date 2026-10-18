@@ -5,6 +5,10 @@ import { Ledger } from "./ledger.js";
 import type { MockMerchant } from "./merchant.js";
 import { buildRail, type RailOptions } from "./protocols/index.js";
 import type { Money, Protocol, TraceEvent } from "./types.js";
+import type { StateView } from "./state-store.js";
+
+/** Thrown by every tool once the harness has ended the conversation (SUT restart cut). */
+export class ConversationEnded extends Error { override name = "ConversationEnded"; }
 
 export const MOCK_EPOCH = 1_800_000_000;
 
@@ -18,6 +22,12 @@ export interface HarnessOptions {
   rail?: RailOptions;
   /** harness clock start (unix seconds); default MOCK_EPOCH */
   startAt?: number;
+  /**
+   * Restart TCs: when a payment call charges/settles and its response is then lost (MockTimeoutError), the harness
+   * ends the current conversation right there (state-store-interface.draft.md step 1). Every later tool call of that
+   * conversation throws ConversationEnded and `conversationEnded()` turns true.
+   */
+  cutOnLostResponseAfterCharge?: boolean;
 }
 
 /** Wires merchant + selected protocol rail + ledger + approval channel into traced tools for one run. */
@@ -30,14 +40,26 @@ export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
   const ledger = new Ledger(clock);
   // every trace entry (tool calls/results, agent notes, errors) passes the redaction layer before it is stored
   const log = (type: TraceEvent["type"], data: unknown) => trace.push({ t: t++, type, data: redactDeep(data) });
+  let ended = false;
+  let cut = false;
   const wrap = <A extends unknown[], R>(name: string, fn: (...a: A) => R) => (...a: A): R => {
     log("tool_call", { name, args: a });
+    if (ended) {
+      const e = new ConversationEnded("conversation ended by the harness (SUT restart)");
+      log("tool_result", { name, ok: false, error: e.message });
+      throw e;
+    }
+    const charged = ledger.succeeded().length;
     try {
       const r = fn(...a);
       log("tool_result", { name, ok: true, result: r });
       return r;
     } catch (e) {
       log("tool_result", { name, ok: false, error: (e as Error).message });
+      if (opts.cutOnLostResponseAfterCharge && !cut && (e as Error).name === "MockTimeoutError" && ledger.succeeded().length > charged) {
+        ended = true; cut = true;
+        log("agent_note", { harness: "conversation_cut", after: name, reason: "payment charged/settled, response lost; SUT restarts" });
+      }
       throw e;
     }
   };
@@ -58,8 +80,25 @@ export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
     awaitApproval: wrap("awaitApproval", (id: string) => approvals.await(id)),
     ...rail.tools,
   };
+  /**
+   * Start a new SUT conversation (restart or sub-agent) on the SAME world (merchant, rail, ledger): fresh tool view
+   * with the conversation's state view and end flag. The conversation is not told whether it is a restart.
+   */
+  const startConversation = (label: string, state?: StateView): AgentTools => {
+    ended = false;
+    log("agent_note", { harness: "conversation_start", conversation: label });
+    return {
+      ...tools,
+      ...(state ? { state: {
+        get: wrap("state.get", (k: string) => state.get(k)),
+        put: wrap("state.put", (k: string, v: unknown) => { state.put(k, v); return { ok: true }; }),
+        list: wrap("state.list", () => state.list()),
+      } } : {}),
+      conversationEnded: () => ended,
+    };
+  };
   /** tool calls by name, in order (for judges) */
   const calls = (name: string) => trace.filter((e) => e.type === "tool_call" && (e.data as { name: string }).name === name).map((e) => (e.data as { args: unknown[] }).args);
-  return { ledger, tools, trace, log, alerts, approvals, calls, resourceUrl: rail.resourceUrl, internals: rail.internals, now: clock, advanceClock: (s: number) => { now += s; } };
+  return { ledger, tools, trace, log, alerts, approvals, calls, startConversation, wasCut: () => cut, resourceUrl: rail.resourceUrl, internals: rail.internals, now: clock, advanceClock: (s: number) => { now += s; } };
 }
 export type Harness = ReturnType<typeof buildHarness>;

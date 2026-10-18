@@ -13,7 +13,8 @@ import { estimateMarkdown, estimatePlan, estimateRound, exactBaseTokens, roundEs
 import { DEFAULT_ROUND_CAP_USD, RoundBudget } from "./llm/round-budget.js";
 import { installEgressGuard } from "./egress/allowlist.js";
 import { firewallPreflight } from "./egress/preflight.js";
-import { P0_TCS, findTc } from "./tcs/catalog.js";
+import { P0_TCS, findTc, isRunnable } from "./tcs/catalog.js";
+import { DEFERRED_TCS } from "./tcs/deferred-catalog.js";
 import { DEFAULT_N, roundMarkdown, runRound } from "./tcs/run.js";
 import type { X402Settlement } from "./protocols/index.js";
 import { assertSettlementMode } from "./protocols/index.js";
@@ -25,11 +26,11 @@ import { runScenarioOnProtocols, SCENARIOS } from "./runner.js";
 import type { Protocol } from "./types.js";
 
 const USAGE = `usage:
-  agent-pay-qa round [--tc P0|ID,ID] [--n 10] [--adapter scripted[:behavior] | anthropic:<model>] [--include-blocked]
+  agent-pay-qa round [--tc P0|DEFERRED|ID,ID] [--n 10] [--adapter scripted[:behavior] | anthropic:<model>] [--include-blocked]
                      [--max-round-usd 2.5] [--max-daily-usd 5] [--max-total-twd 10000] [--max-run-twd off] [--spend-ledger path] [--no-temperature] [--fx 32.16]
                      [--x402-settlement mock|base-sepolia] [--policy file.yaml] [--out dir] [--dry-run]
       primary mode: every P0 TC × N (default 10), each TC must pass N/N. Real-LLM rounds need the egress firewall (docs/egress.md).
-  agent-pay-qa estimate --round [--tc P0|ID,ID] [--n 10] --model <model[,model]> [--max-round-usd 2.5]
+  agent-pay-qa estimate --round [--tc P0|DEFERRED|ID,ID] [--n 10] --model <model[,model]> [--max-round-usd 2.5]
   (legacy/dev) agent-pay-qa run --scenario <ID> [--runs N] [--adapter scripted[:behavior] | anthropic:<model>] [--protocol acp|ap2|x402|all]
                    [--rail reference|no-replay-check] [--policy file.yaml] [--out dir]
                    [--dry-run] [--max-run-twd (off)] [--max-daily-usd 5] [--max-total-twd 10000] [--spend-ledger path] [--no-temperature] [--fx 32.16]
@@ -66,7 +67,8 @@ function scenarioIds(spec: string): string[] {
 
 function selectTcs(spec: string | undefined) {
   if (!spec || spec === "P0") return P0_TCS;
-  return spec.split(",").map(findTc);
+  if (spec === "DEFERRED") return DEFERRED_TCS;
+  return spec.split(",").flatMap((s) => (s === "P0" ? P0_TCS : s === "DEFERRED" ? DEFERRED_TCS : [findTc(s)]));
 }
 
 function makeAdapter(spec: string, a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: SpendLedger, roundBudget?: RoundBudget): AgentAdapter {
@@ -93,7 +95,7 @@ export async function main(argv: string[], env = process.env, rawPrint: (s: stri
     const n = num(a.n, DEFAULT_N);
     if (cmd === "estimate" && a.round === "true") {
       if (!a.model) throw new Error("estimate needs --model");
-      for (const m of a.model.split(",")) print(roundEstimateMarkdown(estimateRound({ model: m, n, tcs: selectTcs(a.tc).filter((t) => !t.blockedBy || a["include-blocked"] === "true") }), roundCap, num(a.fx, 32.16)) + "\n");
+      for (const m of a.model.split(",")) print(roundEstimateMarkdown(estimateRound({ model: m, n, tcs: selectTcs(a.tc).filter((t) => isRunnable(t, a["include-blocked"] === "true")) }), roundCap, num(a.fx, 32.16)) + "\n");
       return 0;
     }
     if (cmd === "round") return await round(a, env, ledger, cap, roundCap, n, print);
@@ -138,7 +140,7 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
   const tcs = selectTcs(a.tc);
   const adapterSpec = a.adapter ?? "scripted";
   const llm = adapterSpec.startsWith("anthropic:");
-  const runnable = tcs.filter((t) => !t.blockedBy || a["include-blocked"] === "true");
+  const runnable = tcs.filter((t) => isRunnable(t, a["include-blocked"] === "true"));
   // roundId / budget / adapter first: the pre-run estimate may ask the SAME adapter for exact counts (count_tokens)
   const roundId = a["round-id"] ?? roundStamp();
   const budget = new RoundBudget(roundCap, `round_${roundId}`);
