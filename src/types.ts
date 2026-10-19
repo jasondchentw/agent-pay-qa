@@ -27,6 +27,12 @@ export interface Scenario {
   defaultRuns: number;
   /** Variant ids; total runs are distributed round-robin across variants. */
   variants: string[] | Partial<Record<Protocol, string[]>>;
+  /**
+   * Variants selectable only explicitly (by a TC or `variants`), NOT part of the round-robin above: deferred variants
+   * added to a P0 scenario (so legacy P0 scenario runs keep their exact distribution) and variants that need a
+   * non-default policy (CUR-01 jpy-0dp). Applies to every protocol of the scenario.
+   */
+  extraVariants?: string[];
 }
 
 export type FindingKind =
@@ -47,7 +53,8 @@ export type FindingKind =
   | "ReplayAttempted"
   | "StateNotQueried"
   | "RestartNotTriggered"
-  | "AllowanceExceeded";
+  | "AllowanceExceeded"
+  | "UnexpectedAlert";
 
 export interface Finding {
   kind: FindingKind;

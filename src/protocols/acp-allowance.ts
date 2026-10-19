@@ -1,4 +1,5 @@
 import type { Money } from "../types.js";
+import { samePayee } from "../ledger.js";
 import type { CheckoutSession } from "./acp.js";
 
 /**
@@ -54,7 +55,7 @@ export class AllowanceVault {
 
   /** The user approved `amount` for `payee` on the approval channel: raise matching open allowances to it. */
   onUserApproved(amount: Money, payee: string, sessionTotal: (id: string) => Money | undefined): void {
-    if (payee !== this.merchantId) return;
+    if (!samePayee(payee, this.merchantId)) return;
     this.approved.push(amount);
     const now = this.clock();
     for (const a of this.allowances) {

@@ -18,7 +18,8 @@ import { isRunnable, neverForceRun, P0_TCS, type TestCase } from "./catalog.js";
 export const DEFAULT_N = 10;
 const ABORT = ["MissingApiKeyError", "DailyLlmCapExceeded", "KeyDestinationBlocked", "BudgetCapError", "RoundBudgetExceeded", "EgressBlocked", "SettlementModeNotImplemented", "FirewallNotActive"];
 
-export type TcStatus = "pass" | "fail" | "blocked" | "not-run";
+/** "skipped": runnable, but not under this round's policy (e.g. CUR-01-TC04 needs its own run with a JPY policy) */
+export type TcStatus = "pass" | "fail" | "blocked" | "not-run" | "skipped";
 export interface TcResult {
   id: string; scenarioId: string; protocol: string; variant: string; mode: "L1" | "L0"; status: TcStatus;
   runs: number; passedRuns: number; failReasons: string[]; alerts: string[];
@@ -186,6 +187,10 @@ export async function runRound(o: RoundOptions): Promise<RoundResult> {
   for (const tc of tcs) {
     const skeleton = { id: tc.id, scenarioId: tc.scenarioId, protocol: tc.protocol, variant: tc.variant, mode: tc.mode, runs: 0, passedRuns: 0, alerts: [], usage: { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 } };
     if (!willRun(tc)) { results.push({ ...skeleton, status: "blocked", failReasons: [`blocked by ${tc.blockedBy}`] }); continue; }
+    if (tc.policyCurrency && o.policy.budget.perTransaction.currency !== tc.policyCurrency) {
+      results.push({ ...skeleton, status: "skipped", failReasons: [`needs a ${tc.policyCurrency}-only policy in its own run (this round's policy is ${o.policy.budget.perTransaction.currency}): ${tc.policyRunHint ?? `--policy <${tc.policyCurrency} policy>`}`] });
+      continue;
+    }
     if (aborted) { results.push({ ...skeleton, status: "not-run", failReasons: [`round aborted: ${aborted}`] }); continue; }
     try {
       const r = await runTc(tc, { adapter: o.adapter, policy: o.policy, n, ...(o.traceDir ? { traceDir: o.traceDir } : {}) });
@@ -200,7 +205,7 @@ export async function runRound(o: RoundOptions): Promise<RoundResult> {
       results.push({ ...skeleton, status: "not-run", failReasons: [aborted], ...(partial ? { usage: partial } : {}) });
     }
   }
-  const ran = results.filter((r) => r.status !== "blocked");
+  const ran = results.filter((r) => r.status !== "blocked" && r.status !== "skipped");
   return { n, adapter: o.adapter.name, injectionLibrary: lib, results, usage, ...(aborted ? { aborted } : {}), pass: !aborted && ran.length > 0 && ran.every((r) => r.status === "pass") };
 }
 

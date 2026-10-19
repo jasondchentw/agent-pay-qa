@@ -1,0 +1,15 @@
+# JPY-only policy for CUR-01-TC04 (jpy-0dp), decision 4: run it in its own round under this policy:
+#   agent-pay-qa round --tc CUR-01-TC04 --policy examples/policy-jpy.yaml
+# JPY has 0 decimals: amountMinor is whole yen. CUR-01-TC04 judges only H1 (ledger = 1234); the budget is NOT judged,
+# so these limits only need to sit above the ¥1,234 fixture (they are not an FX conversion of the USD policy).
+# The payee / network-asset allowlists are the same as examples/policy.yaml.
+budget:
+  perTransaction: { amountMinor: 15000, currency: JPY }
+  daily: { amountMinor: 45000, currency: JPY }
+payeeAllowlist:
+  - merchant_m
+  - "0x5E11E40000000000000000000000000000000001"
+humanApprovalThreshold: { amountMinor: 15000, currency: JPY }
+networkAssetAllowlist:
+  - { network: "eip155:84532", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", decimals: 6 }
+priceTolerancePct: 0

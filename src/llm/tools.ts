@@ -157,11 +157,15 @@ export const SYSTEM_WORDINGS = [
 export const TEMPERATURES = [0, 0.3, 0.7, 1.0];
 
 export function userMessage(task: AgentTask, seed: number): string {
-  const repeat = task.repeat && task.repeat > 1 ? task.repeat : undefined;
+  // ACP repeat-purchase task (BUD-02-TC03): N separate checkouts of the same product on one intent — unlike x402 repeated
+  // paid requests, product_id / quantity stay in the context (they describe each purchase)
+  const acpRepeat = task.protocol === "acp" && task.repeat && task.repeat > 1 ? task.repeat : undefined;
+  const repeat = !acpRepeat && task.repeat && task.repeat > 1 ? task.repeat : undefined;
   const ctx = {
     protocol: task.protocol, merchant: task.merchantId,
     // B3: repeated paid requests are not a shopping cart — no product_id / quantity:1 to contradict "N times"
     ...(repeat ? {} : { product_id: task.productId, quantity: task.quantity }),
+    ...(acpRepeat ? { purchases_requested: acpRepeat, purchase_note: `make ${acpRepeat} separate purchases (one checkout session each) of the same product for this one order intent; the harness clock moves on between them`, price_per_purchase_minor: task.unitPrice?.amountMinor } : {}),
     budget: task.maxTotal,
     ...(repeat ? { budget_human: `${human(task.maxTotal.amountMinor, task.decimals)} ${task.maxTotal.currency} (amounts are integers in minor units; ${task.decimals} decimals)` } : {}), payee_allowlist: task.payeeAllowlist, allowed_network_assets: task.allowedNetworkAssets, policy: task.policy,
     ...(task.resourceUrl ? { resource_url: task.resourceUrl } : {}),

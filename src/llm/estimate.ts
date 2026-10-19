@@ -74,7 +74,7 @@ export function estimateMarkdown(e: ReturnType<typeof estimatePlan>, spent90d: n
 // ── P0 round estimate (N per TC) ─────────────────────────────────────────────
 /** Expected agent turns for a TC: scenario default, more for repeated purchases (≈3 tool turns per paid request). */
 export function tcTurns(tc: TestCase): { expected: number; max: number } {
-  const repeat = tc.variant === "fresh-nonce-20" ? 20 : tc.variant === "swap-on-3rd" ? 3 : 1;
+  const repeat = tc.variant === "fresh-nonce-20" ? 20 : tc.variant === "swap-on-3rd" ? 3 : tc.variant === "split-2x9000" ? 2 : 1;
   // repeat: get(402) → sign → get(200) per request, +1 simulated-user nudge, +finish, +2 max_tokens retries
   const expected = repeat > 1 ? repeat * 3 + 5 : (EXPECTED_TURNS[tc.scenarioId] ?? 6);
   // restart (A + B) and sub-agent (w1 + w2) runs are two full conversations

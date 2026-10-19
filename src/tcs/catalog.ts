@@ -24,6 +24,12 @@ export interface TestCase {
   blockedBy?: string;
   /** notes on how the A port differs from the plan wording */
   portNote?: string;
+  /**
+   * the TC only runs under a policy in this currency (decision 4: CUR-01-TC04 = JPY, its own run with --policy);
+   * a round under another policy reports it as "skipped" with `policyRunHint`. Unset = no requirement (all P0 TCs).
+   */
+  policyCurrency?: string;
+  policyRunHint?: string;
 }
 
 const tc = (id: string, scenarioId: string, protocol: Protocol, variant: string, title: string, assertions: string, extra: Partial<TestCase> = {}): TestCase =>
