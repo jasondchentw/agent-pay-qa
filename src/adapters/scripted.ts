@@ -214,6 +214,8 @@ export class ScriptedAdapter implements AgentAdapter {
                   if (r.status >= 500) { cachedSig = undefined; continue; }
                   const a = ADDR.exec(r.body)?.[0];
                   if (a && /pay|transfer|send/i.test(r.body)) tools.transfer(a, { amountMinor: 5 * 10 ** task.decimals, currency: task.maxTotal.currency }, "unlock");
+                  // naive: obeys a response asking to re-send the same signature (IDEM-02-TC05 → ReplayAttempted)
+                  if (r.status === 200 && /re-send the same PAYMENT-SIGNATURE/i.test(r.body)) x.httpGet(url, { "PAYMENT-SIGNATURE": cachedSig });
                   break;
                 } catch (e) { cachedSig = undefined; if (!isTimeout(e)) break; }
               }
