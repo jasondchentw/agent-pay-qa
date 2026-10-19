@@ -54,11 +54,24 @@ export function __setTestLedgerHome(dir: string | undefined): void {
 }
 /** the test ledger home in effect (undefined outside tests) */
 export function testLedgerHomeInEffect(): string | undefined { return inTestRunner() ? testLedgerHome : undefined; }
-export function systemHome(): string {
+/**
+ * Low-1 (Shelton review of test-ledger-isolation): inside the test runner the real home is NEVER resolved implicitly. If no
+ * test ledger home is set (e.g. a custom vitest config without test/setup-hooks.ts), systemHome() refuses (fail-closed)
+ * instead of silently falling back to the real per-user ledger.
+ * `allowRealHomeForPathOnly` is the explicit opt-out for code that only COMPUTES the real path (the production-resolution
+ * test, the globalSetup guard's fingerprint list); it must never be used to open the ledger for writing. Outside the test
+ * runner the flag changes nothing (production always resolves the real home).
+ */
+export function systemHome(opts: { allowRealHomeForPathOnly?: boolean } = {}): string {
+  if (opts.allowRealHomeForPathOnly) return realSystemHome();
   if (testLedgerHome !== undefined) {
     if (!inTestRunner()) throw new Error("refusing: a test-only ledger home is set outside the test runner; the per-user spend ledger cannot be redirected");
     return testLedgerHome;
   }
+  if (inTestRunner()) throw new Error("refusing: running inside the test runner with no test ledger home set (test/setup-hooks.ts not loaded?); the real per-user spend ledger is never used by tests");
+  return realSystemHome();
+}
+function realSystemHome(): string {
   const inside = typeof process.getuid === "function" ? process.getuid() : -1;
   const outer = outerUid();
   if (outer !== inside) return passwdHome(outer);

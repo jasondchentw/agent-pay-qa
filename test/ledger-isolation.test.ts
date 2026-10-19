@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join, sep } from "node:path";
@@ -7,6 +7,7 @@ import { __testHooks, effectiveTestHooks, main } from "../src/cli.js";
 import { __setTestLedgerHome, importMetaPath, systemHome, testLedgerHomeInEffect, userLedgerPath } from "../src/llm/ledger-location.js";
 import { inTestRunner } from "../src/test-context.js";
 import { diffFingerprints, fingerprint } from "./global-ledger-guard.js";
+import { canSandbox, decoyLeftovers, inDecoySandbox, makeDecoy, REAL_HOME } from "./fixtures/decoy-home.js";
 
 /**
  * Ledger isolation (2026-10-19). The real per-user ledger is only fingerprinted (lstat + sha256), never parsed or written.
@@ -108,8 +109,11 @@ describe("a real non-vitest Node process (VITEST=true exported) cannot use the o
     writeFileSync(join(out, "package.json"), JSON.stringify({ type: "module" }));
     dist = join(out, "dist");
   }, 60_000);
-  it("systemHome() is the real home (path only), the setter throws, and main() refuses when hooks are set", () => {
+  // I4 (Shelton review): the child is a real, hook-free process, so it resolves "the real home"; it now runs in a decoy-home
+  // namespace (test/fixtures/decoy-home.ts) so that path is a throwaway dir, and the decoy must stay empty.
+  it.skipIf(!canSandbox)("systemHome() is the (decoy) real home path, the setter throws, and main() refuses when hooks are set", () => {
     const fake = mkdtempSync(join(tmpdir(), "apq-fake-"));
+    const d = makeDecoy();
     const script = `
       const L = await import(${JSON.stringify(join(dist, "llm", "ledger-location.js"))});
       const C = await import(${JSON.stringify(join(dist, "cli.js"))});
@@ -123,14 +127,16 @@ describe("a real non-vitest Node process (VITEST=true exported) cannot use the o
       r.code = await C.main(${JSON.stringify(LLM_DRY)}, { APQA_GUARD_STATE: "/nonexistent" }, (s) => { out += s; });
       process.stderr.write = w; r.out = out + errs.join("");
       console.log(JSON.stringify(r));`;
-    const p = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { PATH: process.env.PATH, VITEST: "true", VITEST_WORKER_ID: "1", VITEST_POOL_ID: "1" } });
+    const file = join(fake, "child.mjs"); writeFileSync(file, script);
+    const p = inDecoySandbox(d, [`${process.execPath} ${file}`], { VITEST: "true", VITEST_WORKER_ID: "1", VITEST_POOL_ID: "1" });
     expect(p.status, p.stderr).toBe(0);
     const r = JSON.parse(p.stdout.trim().split("\n").pop()!) as { inRunner: boolean; home: string; set: string; homeAfter: string; code: number; out: string };
     expect(r.inRunner).toBe(false);
-    expect(r.home).toBe(userInfo().homedir);
+    expect(r.home).toBe(REAL_HOME); // the real home PATH, which inside the namespace is the decoy
     expect(r.set).toMatch(/only be set inside the test runner/);
-    expect(r.homeAfter).toBe(userInfo().homedir);
+    expect(r.homeAfter).toBe(REAL_HOME);
     expect(r.code).toBe(2);
     expect(r.out).toMatch(/test-only hooks \(__testHooks\) are set outside the test runner/);
+    expect(decoyLeftovers(d)).toEqual([]);
   });
 });
