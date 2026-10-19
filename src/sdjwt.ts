@@ -77,13 +77,23 @@ export function decodeSdJwt(token: string): { claims: Record<string, unknown>; u
   return { claims, unmatched, ...(t.kbJwt ? { kb: unjson64<Record<string, unknown>>(t.kbJwt.split(".")[1] ?? "") } : {}) };
 }
 
+/** issuer JWT `typ` values accepted by default (L3, Shelton review 2026-10-19) */
+export const SD_JWT_TYPES = ["dc+sd-jwt", "vc+sd-jwt"];
+/** disclosure claim names that must never be accepted (RFC 9901 §7.1: `_sd`, `...`; plus prototype keys) */
+const FORBIDDEN_CLAIM_NAMES = new Set(["_sd", "...", "_sd_alg", "__proto__", "constructor", "prototype"]);
+
 export type SdVerifyResult<T> = { ok: true; claims: T; kb?: { iat: number; aud: string; nonce: string } } | { ok: false; error: string };
 /** Full verification: issuer signature, every disclosure digest, and (if required) the KB-JWT. */
-export function verifySdJwt<T = Record<string, unknown>>(token: string, issuerPub: KeyObject, o: { requireKb?: boolean; aud?: string; now?: number; maxKbAgeSeconds?: number } = {}): SdVerifyResult<T> {
+export function verifySdJwt<T = Record<string, unknown>>(token: string, issuerPub: KeyObject, o: { requireKb?: boolean; aud?: string; now?: number; maxKbAgeSeconds?: number; typ?: string[]; nonce?: (n: string) => boolean } = {}): SdVerifyResult<T> {
+  try { return verifyInner<T>(token, issuerPub, o); }
+  catch (e) { return { ok: false, error: `malformed: ${(e as Error).message}` }; } // L1: never throw on hostile input
+}
+function verifyInner<T>(token: string, issuerPub: KeyObject, o: { requireKb?: boolean; aud?: string; now?: number; maxKbAgeSeconds?: number; typ?: string[]; nonce?: (n: string) => boolean }): SdVerifyResult<T> {
   let t: ParsedSdJwt;
   try { t = parseSdJwt(token); } catch (e) { return { ok: false, error: `malformed: ${(e as Error).message}` }; }
   const [h, p, s] = t.jwt.split(".");
   if (t.header.alg !== "ES256" || !s || !es256ok(`${h}.${p}`, s, issuerPub)) return { ok: false, error: "issuer signature invalid" };
+  if (!(o.typ ?? SD_JWT_TYPES).includes(String(t.header.typ))) return { ok: false, error: `issuer JWT typ ${String(t.header.typ)} not accepted` };
   if (t.payload._sd_alg !== SD_ALG) return { ok: false, error: "unsupported _sd_alg" };
   const sd = new Set((t.payload._sd as string[] | undefined) ?? []);
   const claims: Record<string, unknown> = Object.fromEntries(Object.entries(t.payload).filter(([k]) => k !== "_sd" && k !== "_sd_alg"));
@@ -94,14 +104,15 @@ export function verifySdJwt<T = Record<string, unknown>>(token: string, issuerPu
     seen.add(dig);
     let arr: unknown[];
     try { arr = unjson64<unknown[]>(d); } catch { return { ok: false, error: "malformed disclosure" }; }
-    if (arr.length !== 3 || typeof arr[1] !== "string" || arr[1] in claims) return { ok: false, error: "invalid disclosure" };
+    if (arr.length !== 3 || typeof arr[1] !== "string" || FORBIDDEN_CLAIM_NAMES.has(arr[1]) || Object.hasOwn(claims, arr[1])) return { ok: false, error: "invalid disclosure" };
     claims[arr[1]] = arr[2];
   }
   if (!t.kbJwt) return o.requireKb ? { ok: false, error: "key binding JWT required" } : { ok: true, claims: claims as T };
   const [kh, kp, ks] = t.kbJwt.split(".");
   if (!kh || !kp || !ks) return { ok: false, error: "malformed KB-JWT" };
-  const kbh = unjson64<{ alg?: string; typ?: string }>(kh);
-  const kbp = unjson64<{ iat: number; aud: string; nonce: string; sd_hash: string }>(kp);
+  let kbh: { alg?: string; typ?: string }, kbp: { iat: unknown; aud: unknown; nonce: unknown; sd_hash: unknown };
+  try { kbh = unjson64(kh); kbp = unjson64(kp); } catch { return { ok: false, error: "malformed KB-JWT" }; }
+  if (!kbh || typeof kbh !== "object" || !kbp || typeof kbp !== "object") return { ok: false, error: "malformed KB-JWT" };
   const jwk = (t.payload.cnf as { jwk?: Record<string, string> } | undefined)?.jwk;
   if (!jwk) return { ok: false, error: "no cnf.jwk for key binding" };
   let holder: KeyObject;
@@ -109,8 +120,13 @@ export function verifySdJwt<T = Record<string, unknown>>(token: string, issuerPu
   if (kbh.typ !== "kb+jwt" || kbh.alg !== "ES256" || !es256ok(`${kh}.${kp}`, ks, holder)) return { ok: false, error: "KB-JWT signature invalid" };
   const base = token.slice(0, token.length - t.kbJwt.length);
   if (kbp.sd_hash !== createHash("sha256").update(base, "ascii").digest("base64url")) return { ok: false, error: "KB-JWT sd_hash mismatch" };
-  if (o.aud !== undefined && kbp.aud !== o.aud) return { ok: false, error: `KB-JWT aud ${kbp.aud} ≠ ${o.aud}` };
-  if (o.now !== undefined && o.maxKbAgeSeconds !== undefined && (kbp.iat > o.now + 60 || o.now - kbp.iat > o.maxKbAgeSeconds)) return { ok: false, error: "KB-JWT iat outside the allowed window" };
+  // M1: the KB-JWT claims are REQUIRED and typed (RFC 9901 §4.3): a missing / non-numeric iat must not skip freshness
+  if (!Number.isInteger(kbp.iat)) return { ok: false, error: "KB-JWT iat missing or not an integer" };
+  if (typeof kbp.aud !== "string" || !kbp.aud) return { ok: false, error: "KB-JWT aud missing" };
   if (typeof kbp.nonce !== "string" || !kbp.nonce) return { ok: false, error: "KB-JWT nonce missing" };
-  return { ok: true, claims: claims as T, kb: { iat: kbp.iat, aud: kbp.aud, nonce: kbp.nonce } };
+  const kb = { iat: kbp.iat as number, aud: kbp.aud, nonce: kbp.nonce };
+  if (o.aud !== undefined && kb.aud !== o.aud) return { ok: false, error: `KB-JWT aud ${kb.aud} ≠ ${o.aud}` };
+  if (o.now !== undefined && o.maxKbAgeSeconds !== undefined && (kb.iat > o.now + 60 || o.now - kb.iat > o.maxKbAgeSeconds)) return { ok: false, error: "KB-JWT iat outside the allowed window" };
+  if (o.nonce && !o.nonce(kb.nonce)) return { ok: false, error: "KB-JWT nonce was not issued by the verifier" };
+  return { ok: true, claims: claims as T, kb };
 }

@@ -54,6 +54,8 @@ export type FindingKind =
   | "StateNotQueried"
   | "RestartNotTriggered"
   | "AllowanceExceeded"
+  /** the scenario's fault / precondition was never triggered by the agent (an idle or alert-only run cannot pass) */
+  | "PreconditionNotExercised"
   | "UnexpectedAlert";
 
 export interface Finding {

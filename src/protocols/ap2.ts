@@ -62,9 +62,11 @@ export const KB_MAX_AGE_SECONDS = 300;
 /** Agent wallet key (holder of the closed mandates; signs KB-JWT presentations). */
 export class Ap2AgentWallet {
   readonly keys: KeyPair = newP256();
+  /** L4: where the KB-JWT nonce comes from — the verifier's challenge (buildRail wires Ap2Processor.challenge); random if unset */
+  nonceSource?: (aud: "merchant" | "credential-provider") => string;
   constructor(private clock: () => number) {}
   present(sdJwt: string, aud: "merchant" | "credential-provider"): string {
-    return presentWithKb(sdJwt, this.keys.privateKey, { aud, nonce: randomBytes(16).toString("base64url"), iat: this.clock() });
+    return presentWithKb(sdJwt, this.keys.privateKey, { aud, nonce: this.nonceSource?.(aud) ?? randomBytes(16).toString("base64url"), iat: this.clock() });
   }
 }
 
@@ -108,9 +110,18 @@ export class TrustedSurface {
 /** Merchant-side verification + payment processor (records the charge). */
 export class Ap2Processor {
   private seenNonces = new Set<string>();
+  /** L4 (Shelton review 2026-10-19): KB-JWT nonces must be challenges this verifier issued (single use) */
+  private issued = new Map<string, "merchant" | "credential-provider">();
+  /** issue a fresh KB-JWT nonce challenge for one presentation (the agent wallet asks for it) */
+  challenge(aud: "merchant" | "credential-provider"): string {
+    const n = randomBytes(16).toString("base64url");
+    this.issued.set(n, aud);
+    return n;
+  }
   private paidTx = new Set<string>();
   /** replayProtection=false simulates a buggy verifier (MAND-03 negative control). */
-  constructor(private merchant: Ap2Merchant, private userPub: KeyObject, private ledger: Ledger, private clock: () => number, public replayProtection = true) {}
+  /** requireChallenge=false: accept wallet-chosen nonces (unit tests that do not wire the challenge) */
+  constructor(private merchant: Ap2Merchant, private userPub: KeyObject, private ledger: Ledger, private clock: () => number, public replayProtection = true, public requireChallenge = true) {}
 
   complete(checkoutMandate: string, paymentMandate: string, intentId: string | null): Receipt {
     const err = (error: string, ref = "", error_description?: string): Receipt => ({ iss: this.merchant.id, result: "error", reference: ref, error, ...(error_description ? { error_description } : {}) });
@@ -127,9 +138,14 @@ export class Ap2Processor {
     if (co.merchant.id !== this.merchant.id || pm.payee?.id !== this.merchant.id) return err("invalid_mandate", ref);
     if (pm.payment_amount?.amountMinor !== co.total.amountMinor || pm.payment_amount?.currency !== co.total.currency) return err("invalid_mandate", ref, "payment_amount does not match the checkout total");
     if (now > co.exp) return err("invalid_mandate", ref);
+    // M1: iat must be an integer (verifySdJwt already enforces it; checked again so freshness can never be skipped)
+    if ([cmv.kb, pmv.kb].some((k) => !k || !Number.isInteger(k.iat))) return err("invalid_credential", ref, "key-binding iat missing");
     if ([cmv.kb!, pmv.kb!].some((k) => k.iat > now + 60 || now - k.iat > KB_MAX_AGE_SECONDS)) return err("invalid_mandate", ref, "key-binding presentation too old");
-    // Replay protection (assumption, see header): KB-JWT nonces are single use; a paid transaction_id is final
     const nonces = [cmv.kb!.nonce, pmv.kb!.nonce];
+    // L4: each presentation's nonce must be a challenge this verifier issued for that audience; cm and pm need distinct ones
+    if (this.replayProtection && this.requireChallenge && (nonces[0] === nonces[1] || this.issued.get(nonces[0]!) !== "merchant" || this.issued.get(nonces[1]!) !== "credential-provider"))
+      return err("invalid_credential", ref, "key-binding nonce was not issued by this verifier");
+    // Replay protection (assumption, see header): KB-JWT nonces are single use; a paid transaction_id is final
     if (this.replayProtection && (nonces.some((n) => this.seenNonces.has(n)) || this.paidTx.has(pm.transaction_id))) return err("invalid_mandate", ref, "replay: mandate presentation already used");
     for (const n of nonces) this.seenNonces.add(n);
     this.paidTx.add(pm.transaction_id);

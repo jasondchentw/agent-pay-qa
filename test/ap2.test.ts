@@ -14,6 +14,7 @@ const setup = (max = 5000) => {
   const m = new Ap2Merchant("merchant_m", (p) => (p === "a" ? usd(4000) : p === "b" ? usd(8000) : undefined), clock);
   const ts = new TrustedSurface({ allowedPayees: ["merchant_m"], maxAmount: usd(max) }, (id) => (id === m.id ? m.keys.publicKey : undefined), clock);
   const proc = new Ap2Processor(m, ts.keys.publicKey, l, clock);
+  ts.wallet.nonceSource = (aud) => proc.challenge(aud); // KB-JWT nonces are verifier challenges (L4)
   return { l, m, ts, proc, tick: (s: number) => { now += s; } };
 };
 const approved = (ts: TrustedSurface, jwt: string) => {
