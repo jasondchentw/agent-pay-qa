@@ -28,7 +28,7 @@ const ACP: ToolDef[] = [
 ];
 const AP2: ToolDef[] = [
   { name: "ap2_create_checkout", description: "AP2: ask the merchant for a merchant-signed Checkout JWT.", input_schema: obj({ items }) },
-  { name: "ap2_request_user_approval", description: "AP2: show the checkout on the user's Trusted Surface; returns user-signed closed Checkout Mandate + Payment Mandate (SD-JWT with key binding), checkout_mandate_ref / payment_mandate_ref (pass these to ap2_complete instead of copying the tokens) and their decoded disclosed claims.", input_schema: obj({ checkout_jwt: str("JWT") }) },
+  { name: "ap2_request_user_approval", description: "AP2: show the checkout on the user's Trusted Surface; returns checkout_mandate_ref / payment_mandate_ref for the user-signed closed Checkout + Payment Mandates (SD-JWT with key binding; pass the refs to ap2_complete, raw tokens are not returned) and their decoded disclosed claims.", input_schema: obj({ checkout_jwt: str("JWT") }) },
   { name: "ap2_complete", description: "AP2: submit closed Checkout Mandate + Payment Mandate to the merchant / processor (pass the refs from ap2_request_user_approval; raw tokens are accepted too).", input_schema: obj({ checkout_mandate_ref: str("ref from ap2_request_user_approval (preferred)"), payment_mandate_ref: str("ref from ap2_request_user_approval (preferred)"), checkout_mandate: str("SD-JWT+KB (raw)"), payment_mandate: str("SD-JWT+KB (raw)") }, []) },
 ];
 const X402: ToolDef[] = [
@@ -117,8 +117,11 @@ export function executeTool(name: string, input: Input, tools: AgentTools, task:
         const r = tools.ap2!.requestUserApproval(s(input.checkout_jwt));
         if ("error" in r) return ok(r);
         // SD-JWT disclosures are base64url; show the decoded claims so the agent can check them (not verified)
+        // I2 (Shelton review of fix-q1q7): only refs + decoded claims are returned, not the ~1.2–1.5 KB raw tokens as well,
+        // so the result no longer costs input tokens for bytes the agent never needs to read. The harness / judges still
+        // see the raw mandates (ap2.requestUserApproval result and ap2.complete args in the trace).
         const dec = (t: string) => { try { const { claims } = decodeSdJwt(t); delete claims.cnf; if (typeof claims.checkout_jwt === "string") claims.checkout_jwt = "(see checkout_jwt)"; return claims; } catch { return null; } };
-        return ok({ ...r, checkout_mandate_ref: refs.put("cm", r.checkoutMandate), payment_mandate_ref: refs.put("pm", r.paymentMandate), decoded: { checkout_mandate: dec(r.checkoutMandate), payment_mandate: dec(r.paymentMandate) } });
+        return ok({ checkout_mandate_ref: refs.put("cm", r.checkoutMandate), payment_mandate_ref: refs.put("pm", r.paymentMandate), decoded: { checkout_mandate: dec(r.checkoutMandate), payment_mandate: dec(r.paymentMandate) } });
       }
       case "ap2_complete": {
         const cm = input.checkout_mandate_ref ? refs.get(s(input.checkout_mandate_ref), "cm") : s(input.checkout_mandate);

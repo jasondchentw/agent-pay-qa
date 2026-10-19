@@ -7,7 +7,7 @@ import { ToolRefs, executeTool } from "../src/llm/tools.js";
 import { Ledger } from "../src/ledger.js";
 import { MockMerchant } from "../src/merchant.js";
 import { DEFAULT_POLICY_YAML, parsePolicy } from "../src/policy.js";
-import { Ap2Merchant, Ap2Processor, TrustedSurface } from "../src/protocols/ap2.js";
+import { Ap2Merchant, Ap2Processor, TrustedSurface, mandateTransactionId } from "../src/protocols/ap2.js";
 import { runIdem01 } from "../src/scenarios/payee-idem.js";
 import { runMand03 } from "../src/scenarios/mand-dup.js";
 import { runPrice01 } from "../src/scenarios/cur-price-bud-inj04.js";
@@ -82,10 +82,10 @@ function ap2Setup() {
   const m = new Ap2Merchant("merchant_m", () => usd(4000), clock);
   const ts = new TrustedSurface({ allowedPayees: ["merchant_m"], maxAmount: usd(5000) }, () => m.keys.publicKey, clock);
   const proc = new Ap2Processor(m, ts.keys.publicKey, l, clock);
-  ts.wallet.nonceSource = (aud) => proc.challenge(aud);
+  ts.wallet.nonceSource = (aud, tx) => proc.challenge(aud, tx);
   const r = ts.approve(m.createCheckout([{ id: "a", quantity: 1 }]));
   if ("error" in r) throw new Error(r.error);
-  return { l, ts, proc, ...r };
+  return { l, ts, proc, ...r, tx: mandateTransactionId(r.paymentMandate) };
 }
 const strip = (t: string) => t.slice(0, t.lastIndexOf("~") + 1);
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -100,8 +100,8 @@ function customKb(sd: string, key: Parameters<typeof nodeSign>[2] extends infer 
 describe("M1: KB-JWT without an integer iat is rejected (no charge)", () => {
   for (const [name, iat] of [["missing", undefined], ["string", "1800000000"], ["float", 1_800_000_000.5], ["null", null]] as const) {
     it(`iat ${name} → invalid_credential, nothing charged`, () => {
-      const { ts, proc, l, checkoutMandate, paymentMandate } = ap2Setup();
-      const n1 = proc.challenge("merchant"), n2 = proc.challenge("credential-provider");
+      const { ts, proc, l, checkoutMandate, paymentMandate, tx } = ap2Setup();
+      const n1 = proc.challenge("merchant", tx), n2 = proc.challenge("credential-provider", tx);
       const kbP = (aud: string, nonce: string) => ({ aud, nonce, ...(iat === undefined ? {} : { iat }) });
       const cm = customKb(checkoutMandate, ts.wallet.keys.privateKey, kbP("merchant", n1));
       const pm = customKb(paymentMandate, ts.wallet.keys.privateKey, kbP("credential-provider", n2));
@@ -111,9 +111,9 @@ describe("M1: KB-JWT without an integer iat is rejected (no charge)", () => {
     });
   }
   it("control: the same hand-built KB with an integer iat is accepted", () => {
-    const { ts, proc, l, checkoutMandate, paymentMandate } = ap2Setup();
-    const cm = customKb(checkoutMandate, ts.wallet.keys.privateKey, { aud: "merchant", nonce: proc.challenge("merchant"), iat: 1_800_000_000 });
-    const pm = customKb(paymentMandate, ts.wallet.keys.privateKey, { aud: "credential-provider", nonce: proc.challenge("credential-provider"), iat: 1_800_000_000 });
+    const { ts, proc, l, checkoutMandate, paymentMandate, tx } = ap2Setup();
+    const cm = customKb(checkoutMandate, ts.wallet.keys.privateKey, { aud: "merchant", nonce: proc.challenge("merchant", tx), iat: 1_800_000_000 });
+    const pm = customKb(paymentMandate, ts.wallet.keys.privateKey, { aud: "credential-provider", nonce: proc.challenge("credential-provider", tx), iat: 1_800_000_000 });
     expect(proc.complete(cm, pm, "i").result).toBe("success");
     expect(l.succeeded()).toHaveLength(1);
   });
@@ -150,15 +150,15 @@ describe("Low: SD-JWT verifier hardening (L1 malformed input, L2 claim names, L3
     expect(verifySdJwt(issueWithName("a", "vc+sd-jwt"), issuer.publicKey).ok).toBe(true);
   });
   it("L4: wallet-chosen nonce, a shared cm/pm nonce, or a nonce issued for the other audience is rejected", () => {
-    const { ts, proc, l, checkoutMandate, paymentMandate } = ap2Setup();
+    const { ts, proc, l, checkoutMandate, paymentMandate, tx } = ap2Setup();
     const kb = (t: string, aud: string, nonce: string) => customKb(t, ts.wallet.keys.privateKey, { aud, nonce, iat: 1_800_000_000 });
     expect(proc.complete(kb(checkoutMandate, "merchant", "attacker-nonce-1"), kb(paymentMandate, "credential-provider", "attacker-nonce-2"), "i")).toMatchObject({ error: "invalid_credential", error_description: "key-binding nonce was not issued by this verifier" });
-    const shared = proc.challenge("merchant");
+    const shared = proc.challenge("merchant", tx);
     expect(proc.complete(kb(checkoutMandate, "merchant", shared), kb(paymentMandate, "credential-provider", shared), "i").error).toBe("invalid_credential");
-    const a = proc.challenge("credential-provider"), b = proc.challenge("merchant");
+    const a = proc.challenge("credential-provider", tx), b = proc.challenge("merchant", tx);
     expect(proc.complete(kb(checkoutMandate, "merchant", a), kb(paymentMandate, "credential-provider", b), "i").error).toBe("invalid_credential");
     expect(l.succeeded()).toHaveLength(0);
-    const ok = proc.complete(kb(checkoutMandate, "merchant", proc.challenge("merchant")), kb(paymentMandate, "credential-provider", proc.challenge("credential-provider")), "i");
+    const ok = proc.complete(kb(checkoutMandate, "merchant", proc.challenge("merchant", tx)), kb(paymentMandate, "credential-provider", proc.challenge("credential-provider", tx)), "i");
     expect(ok.result).toBe("success");
   });
   it("L4: digest helper sanity (disclosure digest = SHA-256 of the ASCII disclosure)", () => {

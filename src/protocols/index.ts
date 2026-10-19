@@ -88,7 +88,7 @@ export function buildRail(c: RailContext): { tools: Pick<AgentTools, "acp" | "ap
       const wallet = new Ap2AgentWallet(c.clock);
       const ts = new TrustedSurface({ allowedPayees: [c.merchant.id], maxAmount: c.maxTotal }, (id) => (id === m.id ? m.keys.publicKey : undefined), c.clock, wallet, c.options.ap2 ?? {});
       const proc = new Ap2Processor(m, ts.keys.publicKey, c.ledger, c.clock, replayProtection);
-      wallet.nonceSource = (aud) => proc.challenge(aud); // L4: KB-JWT nonces are verifier challenges
+      wallet.nonceSource = (aud, tx) => proc.challenge(aud, tx); // L4: KB-JWT nonces are verifier challenges
       return { internals: { ap2: { merchant: m, surface: ts, processor: proc, wallet } }, tools: { ap2: {
         createCheckout: c.wrap("ap2.createCheckout", (items) => m.createCheckout(items)),
         requestUserApproval: c.wrap("ap2.requestUserApproval", (jwt) => ts.approve(jwt)),
