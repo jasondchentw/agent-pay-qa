@@ -8,6 +8,10 @@
 | **90 days** | **NT$10,000** | Trailing 90 days, all `kind:"llm"` and `kind:"other"` spend. | `--max-total-twd` | **on**, 10,000 | Same atomic reserve. A plan is also refused upfront if its estimate exceeds the remaining budget. |
 | Per run | NT$ (optional) | One run (one TC × one seed) | `--max-run-twd` | **off** | Ends that run early (agent loop break). Legacy; the round cap replaced it on 2026-10-15. |
 
+**Conversion (fx 32.16):** per round US$3 ≈ NT$96.48; daily US$5 ≈ NT$160.80; 90-day NT$10,000 ≈ US$310.95.
+
+**At most one full round per Taipei day (Shelton M1, 2026-10-19).** Before any LLM call, `round` refuses (exit 2, nothing written to the spend ledger) if today's Asia/Taipei LLM spend (settled + open reservations) plus this round's worst case exceeds the daily cap. The round's worst case is `min(estimate worst case, round cap)`, because `RoundBudget` aborts a round at the round cap. With US$3 / US$5, a second full round on the same Taipei day is refused upfront instead of being aborted halfway by `DailyLlmCapExceeded` (which wasted up to about US$2.3). The next Taipei day (after 00:00 Asia/Taipei) is allowed again.
+
 ### How every API call is gated (reserve → call → settle)
 1. **Estimate the input tokens of the exact request body.**
    - First call: 2.5 chars/token, which is conservative for JSON- and base64-heavy prompts.

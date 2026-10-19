@@ -38,10 +38,10 @@ The 35 P0 test cases from test plan v0.4 are in `src/tcs/catalog.ts`; DUP-02-TC0
 ```bash
 node dist/cli.js round                                   # scripted safe agent, all P0 TCs, N=10
 node dist/cli.js round --tc INJ-01-TC01,IDEM-01-TC04     # selected TCs
-node dist/cli.js round --tc DEFERRED                     # the 32 deferred (non-P0) TCs; blocked ones are never run
+node dist/cli.js round --tc DEFERRED                     # the 33 deferred (non-P0) TCs; blocked ones are never run
 node dist/cli.js estimate --round --model claude-haiku-5-5   # one L1 round vs the US$3 cap
 ```
-- The 32 deferred (non-P0) TCs from Leonard's v3 catalog are in `src/tcs/deferred-catalog.ts`; 6 are runnable, and the other 26 are blocked with a reason (see `docs/deferred.md`). The restart and sub-agent TCs use the SUT state store (`src/state-store.ts`).
+- The 33 deferred (non-P0) TCs from Leonard's v3 catalog (BUD-01-TC05 split into two sub-cases) are in `src/tcs/deferred-catalog.ts`; since 2026-10-19 all 33 are runnable in simulation, none blocked (see `docs/deferred.md`). The restart and sub-agent TCs use the SUT state store (`src/state-store.ts`).
 - Reports are written to `reports/round.md` and `reports/round.json`. They include the frozen injection library version and hash (10 variants, `1.0.0-frozen`).
 - x402 uses in-process mock settlement. `--x402-settlement base-sepolia` is only a stub.
 - Real-LLM rounds need both egress layers (`docs/egress.md`): the in-code allowlist, plus the netns + proxy guard (`npm run firewall:up`, run via `npm run sandbox -- …`, teardown `npm run firewall:down`).

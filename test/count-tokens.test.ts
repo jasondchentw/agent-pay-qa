@@ -1,3 +1,4 @@
+import { DEFAULT_ROUND_CAP_USD } from "../src/llm/round-budget.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,7 +67,7 @@ describe("pre-run estimate: exact base tokens with conservative fallback", () =>
     expect(e.tokenSource).toBe("count_tokens");
     expect(e.inputTokens).not.toBe(heuristic.inputTokens);
     expect(e.worstUsd).toBe(heuristic.worstUsd); // worst-case / reservation bound unchanged
-    expect(roundEstimateMarkdown(e, 2.5)).toMatch(/exact \(Anthropic count_tokens\)/);
+    expect(roundEstimateMarkdown(e, DEFAULT_ROUND_CAP_USD)).toMatch(/exact \(Anthropic count_tokens\)/);
   });
   for (const [label, count] of [
     ["counter throws", (async () => { throw new CountTokensError("count_tokens HTTP 500"); }) as TokenCounter],
