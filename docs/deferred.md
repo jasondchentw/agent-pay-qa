@@ -82,6 +82,6 @@ These are not ported as numbered TCs. Related behaviour is covered by A's unit t
 ## Other deferred work
 - x402 **base-sepolia real settlement**. It is only a flag stub (`--x402-settlement base-sepolia`, which fails fast) and makes no chain calls. Needs: a CDP account and testnet USDC (plan J2), an RPC endpoint in both egress layers, and confirmation waits.
 - D5, D7 and the POLICY-BASE numbers (100/300/>100 USD) were reconciled on 2026-10-15 (spec v0.4 §0 amendment). The legacy PRICE-01 and BUD-01 scenarios implement them; the B test-case IDs listed above stay deferred.
-- G1 cost gate. Only the estimate exists now (`estimate --round`). Round cap is US$2.5 (Jason 2026-10-15, raised from US$2).
+- G1 cost gate. Only the estimate exists now (`estimate --round`). Round cap is US$3 (Jason 2026-10-19, raised from US$2.5; was US$2 before 2026-10-15).
 - Prompt caching and per-request context trimming. Without them, MAND-03-TC01 (20 payments) is about half the round cost (docs/llm-cost.md).
 - GitHub Action (F-10).

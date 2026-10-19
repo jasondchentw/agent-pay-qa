@@ -110,10 +110,12 @@ describe("teardown (npm run firewall:down)", () => {
 });
 
 describe("round budget & settlement mode", () => {
-  it("US$2.5 default; check throws before overspending", () => {
+  it("US$3 default; check throws before overspending; 2.655 passes and >3 is refused", () => {
     const b = new RoundBudget();
-    expect(b.capUsd).toBe(2.5);
-    b.add(2.4);
+    expect(b.capUsd).toBe(3);
+    expect(() => b.check(2.655)).not.toThrow();
+    expect(() => b.check(3.01)).toThrow(RoundBudgetExceeded);
+    b.add(2.9);
     expect(() => b.check(0.05)).not.toThrow();
     expect(() => b.check(0.2)).toThrow(RoundBudgetExceeded);
   });

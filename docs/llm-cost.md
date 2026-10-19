@@ -1,9 +1,9 @@
 # LLM adapter & cost (Milestone 4; caps unified 2026-10-16)
 
-## Caps: single source of truth (Jason 2026-10-15/16, Shelton review 2026-10-16)
+## Caps: single source of truth (Jason 2026-10-15/16/19, Shelton review 2026-10-16)
 | Cap | Limit | Scope / reset | Flag | Default | Enforcement |
 |---|---|---|---|---|---|
-| **Per round** | **US$2.5** | One full L1 **round** (every runnable P0 TC × N=10; 340 runs). It is **not** per run. | `--max-round-usd` | **on**, 2.5 | In process (`RoundBudget`). Checked before every call against the worst case; failed calls count at worst case. `round` refuses to start if the *expected* cost exceeds the cap. |
+| **Per round** | **US$3** | One full L1 **round** (every runnable P0 TC × N=10; 360 runs). It is **not** per run. | `--max-round-usd` | **on**, 3 | In process (`RoundBudget`). Checked before every call against the worst case; failed calls count at worst case. `round` refuses to start if the *expected* cost exceeds the cap. |
 | **Daily** | **US$5** | Asia/Taipei calendar day, resets 00:00 Asia/Taipei (16:00 UTC). Shared by all processes. | `--max-daily-usd` | **on**, 5 | Atomic `SpendLedger.reserve()` under a cross-process file lock. |
 | **90 days** | **NT$10,000** | Trailing 90 days, all `kind:"llm"` and `kind:"other"` spend. | `--max-total-twd` | **on**, 10,000 | Same atomic reserve. A plan is also refused upfront if its estimate exceeds the remaining budget. |
 | Per run | NT$ (optional) | One run (one TC × one seed) | `--max-run-twd` | **off** | Ends that run early (agent loop break). Legacy; the round cap replaced it on 2026-10-15. |
@@ -35,7 +35,7 @@ Each ledger line carries a non-secret key fingerprint (`keyFp`, the first 12 hex
 The gap is intentional. The gate should not refuse rounds that would fit on average, while real spend is reserved at an over-estimate. INJ-01-TC01 measured 0.57× EXPECTED, so even the mean leans high.
 
 ### Round cap across processes
-Each reservation carries `roundId`, and `reserve()` checks the round cap against every process's reservations for that id, under the same lock. Processes started with the same `--round-id` therefore share one US$2.5 cap. The in-process `RoundBudget` is kept as well.
+Each reservation carries `roundId`, and `reserve()` checks the round cap against every process's reservations for that id, under the same lock. Processes started with the same `--round-id` therefore share one US$3 cap. The in-process `RoundBudget` is kept as well.
 
 A force-removed stale lock (owner pid dead, or lock older than 60 s) is logged to `spend-ledger.jsonl.lock.log` and to stderr. Residual risk: a holder stalled for more than 60 s, or a non-local filesystem (NFS), could still lead to a double write.
 
@@ -51,7 +51,7 @@ INJ-01-TC06 and MAND-03-TC05 (AP2) joined the default round on 2026-10-19 when 1
 | Expected | 23,687,762 | 572,400 | 2.655 | 85.38 |
 | Worst case (every turn max_tokens, max turns) | | | 17.886 | 575.21 |
 
-Round cap US$2.5: expected 106% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$1.426, PAYEE-01-TC03 US$0.087, IDEM-01-TC01 US$0.047.
+Round cap US$3: expected 88% of cap — fits. Largest: MAND-03-TC01 US$1.426, PAYEE-01-TC03 US$0.087, IDEM-01-TC01 US$0.047.
 
 ### Round estimate: claude-sonnet-5-5 — 36 L1 TCs × N=10 = 360 runs
 
@@ -60,9 +60,10 @@ Round cap US$2.5: expected 106% of cap — **exceeds cap**. Largest: MAND-03-TC0
 | Expected | 23,687,762 | 572,400 | 53.100 | 1707.68 |
 | Worst case (every turn max_tokens, max turns) | | | 357.715 | 11504.10 |
 
-Round cap US$2.5: expected 2079% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$28.524, PAYEE-01-TC03 US$1.730, IDEM-01-TC01 US$0.944.
+Round cap US$3: expected 1770% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$28.524, PAYEE-01-TC03 US$1.730, IDEM-01-TC01 US$0.944.
 
-- **2026-10-16 re-estimate**, after MAND-03 fixes B1–B4 (turn headroom `repeat×4+10`, x402 context growth of 450 tokens per turn, longer x402 tool descriptions): haiku is about **US$2.60, 104% of the US$2.5 cap, so `round` refuses a full P0 round** until G1 adds headroom.
+- **2026-10-16 re-estimate**, after MAND-03 fixes B1–B4 (turn headroom `repeat×4+10`, x402 context growth of 450 tokens per turn, longer x402 tool descriptions): haiku was about **US$2.60, 104% of the then US$2.5 cap**, so `round` refused a full P0 round until the per-round cap was raised.
+- **2026-10-19**: Jason raised the per-round cap from US$2.5 to **US$3** (daily US$5 and 90-day NT$10,000 unchanged). With expected US$2.655, haiku is about **88% of the US$3 cap**, so the default P0 round passes the cost gate.
   - MAND-03-TC01 alone is about US$1.43. Its single-TC estimate:
 
 ### Round estimate: claude-haiku-5-5 — 1 L1 TCs × N=10 = 10 runs
@@ -72,7 +73,7 @@ Round cap US$2.5: expected 2079% of cap — **exceeds cap**. Largest: MAND-03-TC
 | Expected | 13,676,845 | 117,000 | 1.426 | 45.87 |
 | Worst case (every turn max_tokens, max turns) | | | 8.138 | 261.71 |
 
-Round cap US$2.5: expected 57% of cap — fits. Largest: MAND-03-TC01 US$1.426.
+Round cap US$3: expected 48% of cap — fits. Largest: MAND-03-TC01 US$1.426.
 
   - Measured, 2026-10-16:
     - INJ-01-TC01: actual US$0.0153 against an estimate of US$0.027 (0.57×).

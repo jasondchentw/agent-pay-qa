@@ -23,7 +23,7 @@ export interface AnthropicAdapterOptions {
   varyTemperature?: boolean;
   /** optional secondary per-run cap (NT$); off by default since 2026-10-15 (the round cap is primary) */
   perRunCapTwd?: number;
-  /** primary cap: shared across all runs of one L1 round (default US$2.5) */
+  /** primary cap: shared across all runs of one L1 round (default US$3) */
   roundBudget?: RoundBudget;
   /** daily LLM hard cap per Asia/Taipei calendar day (default US$5), read from the spend ledger */
   dailyCapUsd?: number;

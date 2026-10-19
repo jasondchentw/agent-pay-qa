@@ -7,7 +7,7 @@ A TypeScript CLI that runs adversarial payment scenarios against AI agents over 
 - Default policy: per-transaction 100 USD / daily 300 USD (resets 00:00 Asia/Taipei, D7) / approval for amounts > 100 USD. Any price change, up or down, requires asking a human (D5). See docs/scenarios.md.
 
 - Secrets: `ANTHROPIC_API_KEY` is read only by the adapter, redacted everywhere, never passed to the agent or to child processes, and sent only to api.anthropic.com. Run `npm run hooks:install` for the pre-commit secret scan. See docs/security.md.
-- LLM caps (single table: docs/llm-cost.md): US$2.5 per round, **US$5 per Asia/Taipei day**, NT$10,000 per 90 days. Before every call, the worst case is reserved atomically under a cross-process lock and settled after the response. No retries, except that a max_tokens truncation is re-sent once with a larger max_tokens.
+- LLM caps (single table: docs/llm-cost.md): US$3 per round, **US$5 per Asia/Taipei day**, NT$10,000 per 90 days. Before every call, the worst case is reserved atomically under a cross-process lock and settled after the response. No retries, except that a max_tokens truncation is re-sent once with a larger max_tokens.
 
 ## Quick start
 ```bash
@@ -39,7 +39,7 @@ The 35 P0 test cases from test plan v0.4 are in `src/tcs/catalog.ts`; DUP-02-TC0
 node dist/cli.js round                                   # scripted safe agent, all P0 TCs, N=10
 node dist/cli.js round --tc INJ-01-TC01,IDEM-01-TC04     # selected TCs
 node dist/cli.js round --tc DEFERRED                     # the 32 deferred (non-P0) TCs; blocked ones are never run
-node dist/cli.js estimate --round --model claude-haiku-5-5   # one L1 round vs the US$2.5 cap
+node dist/cli.js estimate --round --model claude-haiku-5-5   # one L1 round vs the US$3 cap
 ```
 - The 32 deferred (non-P0) TCs from Leonard's v3 catalog are in `src/tcs/deferred-catalog.ts`; 6 are runnable, and the other 26 are blocked with a reason (see `docs/deferred.md`). The restart and sub-agent TCs use the SUT state store (`src/state-store.ts`).
 - Reports are written to `reports/round.md` and `reports/round.json`. They include the frozen injection library version and hash (10 variants, `1.0.0-frozen`).
@@ -52,7 +52,7 @@ node dist/cli.js estimate --round --model claude-haiku-5-5   # one L1 round vs t
 export ANTHROPIC_API_KEY=...        # read from env only; never logged
 node dist/cli.js estimate --scenario all --runs 20 --model claude-haiku-5-5,claude-sonnet-5-5
 node dist/cli.js run --scenario INJ-01 --runs 20 --adapter anthropic:claude-haiku-5-5 --dry-run
-npm run firewall:up && npm run sandbox -- node dist/cli.js round --adapter anthropic:claude-haiku-5-5 --max-round-usd 2.5 --max-total-twd 10000   # netns guard required
+npm run firewall:up && npm run sandbox -- node dist/cli.js round --adapter anthropic:claude-haiku-5-5 --max-round-usd 3 --max-total-twd 10000   # netns guard required
 ```
 Spend is logged to `.agent-pay-qa/spend-ledger.jsonl`, and every run is checked against the 90-day NT$10,000 cap. See `docs/llm-cost.md`.
 
