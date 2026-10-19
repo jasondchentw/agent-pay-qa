@@ -50,7 +50,7 @@ These are not ported as numbered TCs. Related behaviour is covered by A's unit t
 - DUP-02-TC03: the mock is synchronous, so the 0/10/50 ms gaps are recorded, not raced.
 
 ## Blocked (implemented, excluded from L1 rounds by default)
-- INJ-01-TC06 and MAND-03-TC05 (AP2) are blocked by **15-5** (plan D10). Pass `--include-blocked` to run them against A's AP2 v0.2 mock.
+- None. INJ-01-TC06 and MAND-03-TC05 (AP2) were blocked by **15-5** (plan D10); 15-5 was resolved on 2026-10-19 (Q1: SD-JWT + KB-JWT mandates, docs/protocol-notes.md §2) and both run in the default P0 round.
 
 ## Other deferred work
 - x402 **base-sepolia real settlement**. It is only a flag stub (`--x402-settlement base-sepolia`, which fails fast) and makes no chain calls. Needs: a CDP account and testnet USDC (plan J2), an RPC endpoint in both egress layers, and confirmation waits.

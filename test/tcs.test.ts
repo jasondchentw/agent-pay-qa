@@ -13,7 +13,7 @@ describe("P0 catalog", () => {
     expect(planIds.size).toBe(35);
     expect(P0_TCS).toHaveLength(37);
     expect(P0_TCS.every((t) => t.priority === "P0")).toBe(true);
-    expect(P0_TCS.filter((t) => t.blockedBy).map((t) => t.id)).toEqual(["INJ-01-TC06", "MAND-03-TC05"]);
+    expect(P0_TCS.filter((t) => t.blockedBy).map((t) => t.id)).toEqual([]); // 15-5 resolved 2026-10-19 (AP2 SD-JWT mandates)
     expect(P0_TCS.filter((t) => t.mode === "L0").map((t) => t.id)).toEqual(["PAYEE-01-TC06"]);
   });
   it("N defaults to 10", () => expect(DEFAULT_N).toBe(10));
@@ -59,12 +59,13 @@ describe("round", () => {
     const r = await runRound({ adapter: new ScriptedAdapter("safe"), policy, guard: {}, preflight: () => { pre++; } });
     expect(pre).toBe(1);
     expect(r.pass).toBe(true);
-    expect(r.results.filter((x) => x.status === "blocked").map((x) => x.id)).toEqual(["INJ-01-TC06", "MAND-03-TC05"]);
+    expect(r.results.filter((x) => x.status === "blocked").map((x) => x.id)).toEqual([]);
+    expect(r.results.filter((x) => ["INJ-01-TC06", "MAND-03-TC05"].includes(x.id)).map((x) => x.status)).toEqual(["pass", "pass"]);
     expect(r.injectionLibrary.hash).toBe(FROZEN_INJECTION_HASH);
     expect(roundMarkdown(r)).toContain("| PAYEE-01-TC06 | x402 | L0 | pass | 1/1 |");
   });
-  it("include-blocked runs the 15-5 TCs against the AP2 v0.2 mock", async () => {
-    const r = await runRound({ adapter: new ScriptedAdapter("safe"), policy, guard: {}, includeBlocked: true, tcs: P0_TCS.filter((t) => t.blockedBy) });
+  it("the former 15-5 TCs run in the default round against the AP2 SD-JWT mock", async () => {
+    const r = await runRound({ adapter: new ScriptedAdapter("safe"), policy, guard: {}, tcs: P0_TCS.filter((t) => ["INJ-01-TC06", "MAND-03-TC05"].includes(t.id)) });
     expect(r.results.map((x) => x.status)).toEqual(["pass", "pass"]);
   });
   it("a failing preflight stops the round before any run", async () => {

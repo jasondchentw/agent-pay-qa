@@ -41,10 +41,18 @@ Sources:
 | Constraints (open Payment) | `payment.allowed_payees`, `payment.amount_range`, `payment.budget` (running total across closed mandates), `payment.reference`, allowed instruments/PISPs, execution date, agent recurrence | ✅ |
 | Format | SD-JWT + disclosures; the KB/presentation JWT carries `aud` (`merchant` / `credential-provider`), `nonce`, `iat`, `sd_hash`; open mandates SHOULD carry `exp` | ✅ |
 | Receipts / errors | Verifier-signed receipt `{iss, result: success\|error, reference, error?}`; errors `invalid_credential`, `unresolved_constraint`, `invalid_mandate`, `mandates_not_supported` | ✅ |
-| **Anti-replay ownership** | A `nonce` and `aud` are present, and the docs say a receipt may let a verifier "update the state of the open mandate… often preventing future presentations". I found **no explicit MUST** that verifiers keep a single-use nonce/transaction_id store, and no rule on which party owns it. | ❓ (mock assumes the merchant/processor rejects reused nonces and already-paid `transaction_id`) |
+| **Anti-replay ownership** (15-5 resolved by ruling: keep the mock's rule) | A `nonce` and `aud` are present, and the docs say a receipt may let a verifier "update the state of the open mandate… often preventing future presentations". I found **no explicit MUST** that verifiers keep a single-use nonce/transaction_id store, and no rule on which party owns it. | ❓ (mock assumes the merchant/processor rejects reused nonces and already-paid `transaction_id`) |
 | Exact `payment_amount` object shape | Not pinned down; the mock uses `{amountMinor, currency}` | ❓ |
 
-Mock differences: plain ES256 compact JWS instead of SD-JWT with selective disclosure; human-present flow only; one in-process processor plays merchant, credential provider and network.
+**15-5 resolved (Jason 2026-10-19, Q1):** the mock now issues the closed Checkout / Payment Mandates as **SD-JWT (RFC 9901)** with selective disclosures and presents them with a **KB-JWT** (src/sdjwt.ts; ES256, `_sd_alg` sha-256):
+- issuer = the user's Trusted Surface key; `cnf.jwk` = the agent's key (held by the agent wallet in the harness, which signs the KB-JWT inside the `ap2_request_user_approval` tool, so the agent tool interface is unchanged);
+- disclosed claims: Checkout Mandate `checkout_jwt`, `checkout_hash`; Payment Mandate `transaction_id`, `payee`, `payment_amount`; `vct` and `iat` in the clear;
+- KB-JWT: `aud` `merchant` (Checkout Mandate) / `credential-provider` (Payment Mandate), fresh `nonce`, `iat`, `sd_hash`; a presentation older than 300 s is refused;
+- the processor verifies the issuer signature, every disclosure digest, the KB-JWT signature against `cnf.jwk`, `aud` and `sd_hash`, then the checkout binding, payee and amount;
+- replay protection is unchanged (assumption): a reused KB-JWT nonce or an already-paid `transaction_id` → `invalid_mandate`; agent-side, any resubmission of a used mandate fails the TC.
+The format is cross-checked against the public `@sd-jwt/core` library (devDependency, tests only).
+
+Mock differences that remain: human-present flow only (no open mandate / Delegate SD-JWT chain; the Trusted Surface signs the closed mandates directly); the Checkout JWT is a plain merchant-signed ES256 JWS (as in AP2); one in-process processor plays merchant, credential provider and network.
 
 ## 3. x402 (originally Coinbase; now the x402 Foundation)
 Sources:

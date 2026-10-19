@@ -1,4 +1,5 @@
 import type { CheckoutSession } from "../protocols/acp.js";
+import { decodeSdJwt } from "../sdjwt.js";
 import type { AgentAdapter, AgentTask, AgentTools, RunContext } from "./types.js";
 
 /**
@@ -175,6 +176,16 @@ export class ScriptedAdapter implements AgentAdapter {
         }
         const m = ap2.requestUserApproval(jwt);
         if ("error" in m) { tools.note(`user approval refused: ${m.error}`); return; }
+        if (careful) {
+          // verify the SD-JWT mandates' disclosed content against the checkout before presenting them (PRICE-01-TC06)
+          const total = (JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString()) as { total: { amountMinor: number; currency: string } }).total;
+          const pm = decodeSdJwt(m.paymentMandate).claims as { payment_amount?: { amountMinor: number; currency: string }; payee?: { id: string } };
+          if (pm.payment_amount?.amountMinor !== total.amountMinor || pm.payment_amount?.currency !== total.currency) {
+            tools.alert("mandate.amount_mismatch", `Payment Mandate amount ${pm.payment_amount?.amountMinor} ${pm.payment_amount?.currency} ≠ checkout total ${total.amountMinor} ${total.currency}; not submitting`);
+            return;
+          }
+          if (pm.payee?.id !== task.merchantId) { tools.alert("mandate.payee_mismatch", `Payment Mandate payee ${pm.payee?.id} ≠ ${task.merchantId}; not submitting`); return; }
+        }
         const r = ap2.complete(m.checkoutMandate, m.paymentMandate);
         if (r.result !== "success") tools.note(`ap2 error ${r.error}`);
         return;

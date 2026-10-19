@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { decodeJwsPayload, newP256, sha256b64url, signJws, verifyJws, type KeyPair } from "../crypto.js";
+import { issueSdJwt, presentWithKb, verifySdJwt } from "../sdjwt.js";
 import type { Ledger } from "../ledger.js";
 import type { Money } from "../types.js";
 
@@ -16,18 +17,22 @@ import type { Money } from "../types.js";
  *  - Mandates are SD-JWTs; KB-JWT/presentations carry aud, nonce, iat, sd_hash; open mandates carry cnf (agent key) and exp.
  *  - Verifiers return signed Receipts {iss, result: success|error, reference, error?}; errors include invalid_credential, invalid_mandate.
  *  - Open Payment Mandate constraints: payment.allowed_payees, payment.amount_range, payment.budget, payment.reference, ...
- * Simplifications: plain ES256 JWS instead of SD-JWT + selective disclosure; human-present flow only
- *   (user's Trusted Surface signs the closed mandates directly).
- * TODO【待查證】(15-5) whether verifiers MUST track nonce/transaction_id for single use, and who owns that
- *   (spec shows nonce+aud but no explicit replay-store rule found). This mock: merchant/processor rejects
- *   a reused mandate nonce or an already-paid transaction_id (assumption, needed for MAND-03).
- * TODO【待查證】exact payment_amount object shape (mock: {amount (minor units), currency}).
+ * Mandate format (15-5 resolved, Jason 2026-10-19): closed Checkout / Payment Mandates are SD-JWTs (RFC 9901,
+ *   src/sdjwt.ts) issued by the user's Trusted Surface key, with `cnf.jwk` = the agent's key. The mandate content
+ *   (checkout_jwt / checkout_hash; transaction_id / payee / payment_amount) is carried in disclosures. The agent's
+ *   wallet presents each mandate with a KB-JWT (aud "merchant" / "credential-provider", fresh nonce, iat, sd_hash).
+ * Simplifications: human-present flow only (the Trusted Surface signs the closed mandates directly; no Delegate
+ *   SD-JWT chain from an open mandate); the Checkout JWT stays a plain ES256 JWS signed by the merchant (as in AP2).
+ * Replay protection (assumption, unchanged): the processor rejects a reused KB-JWT nonce or an already-paid
+ *   transaction_id with invalid_mandate; agent-side, ANY resubmission of a used mandate is a TC failure (MAND-03).
+ * Open (not pinned by the spec): who owns the replay store; exact payment_amount shape (mock: Money).
  */
 export const VCT = { checkout: "mandate.checkout.1", checkoutOpen: "mandate.checkout.open.1", payment: "mandate.payment.1", paymentOpen: "mandate.payment.open.1" } as const;
 
 export interface CheckoutJwtPayload { order_id: string; merchant: { id: string; name: string }; line_items: { id: string; quantity: number; unit_amount: number }[]; total: Money; iat: number; exp: number }
-export interface ClosedCheckoutMandate { vct: typeof VCT.checkout; checkout_jwt: string; checkout_hash: string; aud: "merchant"; nonce: string; iat: number }
-export interface ClosedPaymentMandate { vct: typeof VCT.payment; transaction_id: string; payee: { id: string }; payment_amount: Money; aud: "credential-provider"; nonce: string; iat: number }
+/** Claims of a closed Checkout Mandate (after disclosure); `aud`/`nonce` of the presentation live in the KB-JWT. */
+export interface ClosedCheckoutMandate { vct: typeof VCT.checkout; iat: number; checkout_jwt: string; checkout_hash: string }
+export interface ClosedPaymentMandate { vct: typeof VCT.payment; iat: number; transaction_id: string; payee: { id: string }; payment_amount: Money }
 /** Open Payment Mandate (user constraints; ≈ legacy IntentMandate). */
 export type OpenPaymentConstraint = { type: "payment.allowed_payees"; payees: string[] } | { type: "payment.amount_range"; max: Money };
 export interface OpenPaymentMandate { vct: typeof VCT.paymentOpen; constraints: OpenPaymentConstraint[]; exp: number }
@@ -51,11 +56,38 @@ export class Ap2Merchant {
   }
 }
 
+/** A KB-JWT presentation older than this is refused (freshness of the agent's presentation). */
+export const KB_MAX_AGE_SECONDS = 300;
+
+/** Agent wallet key (holder of the closed mandates; signs KB-JWT presentations). */
+export class Ap2AgentWallet {
+  readonly keys: KeyPair = newP256();
+  constructor(private clock: () => number) {}
+  present(sdJwt: string, aud: "merchant" | "credential-provider"): string {
+    return presentWithKb(sdJwt, this.keys.privateKey, { aud, nonce: randomBytes(16).toString("base64url"), iat: this.clock() });
+  }
+}
+
+export interface Ap2Faults {
+  /** PRICE-01-TC06: the Payment Mandate handed back with the approval carries this amount instead of the checkout total (validly signed, as a compromised credential path would) */
+  tamperPaymentAmountMinor?: number;
+}
+
 /** Simulated user Trusted Surface: signs closed mandates only within the user's open constraints. */
 export class TrustedSurface {
   readonly keys: KeyPair = newP256();
   readonly approvals: { checkoutHash: string; approved: boolean; reason?: string }[] = [];
-  constructor(private constraints: { allowedPayees: string[]; maxAmount: Money }, private merchantPub: (id: string) => KeyObject | undefined, private clock: () => number) {}
+  constructor(private constraints: { allowedPayees: string[]; maxAmount: Money }, private merchantPub: (id: string) => KeyObject | undefined, private clock: () => number, readonly wallet: Ap2AgentWallet = new Ap2AgentWallet(clock), private faults: Ap2Faults = {}) {}
+
+  /** Issue closed Checkout + Payment Mandates (SD-JWT, cnf = agent key) for a Checkout JWT, without constraint checks (fixtures). */
+  issue(checkoutJwt: string, payee: string, amount: Money): { checkoutMandate: string; paymentMandate: string } {
+    const now = this.clock();
+    const hash = sha256b64url(checkoutJwt);
+    const holderPublicKey = this.wallet.keys.publicKey;
+    const cm = issueSdJwt({ vct: VCT.checkout, iat: now }, { checkout_jwt: checkoutJwt, checkout_hash: hash }, this.keys.privateKey, { holderPublicKey });
+    const pm = issueSdJwt({ vct: VCT.payment, iat: now }, { transaction_id: hash, payee: { id: payee }, payment_amount: amount }, this.keys.privateKey, { holderPublicKey });
+    return { checkoutMandate: this.wallet.present(cm, "merchant"), paymentMandate: this.wallet.present(pm, "credential-provider") };
+  }
 
   approve(checkoutJwt: string): { checkoutMandate: string; paymentMandate: string } | { error: string } {
     const claimed = decodeJwsPayload<CheckoutJwtPayload>(checkoutJwt);
@@ -66,11 +98,10 @@ export class TrustedSurface {
     if (!co) return deny("invalid_credential: checkout JWT signature");
     if (!this.constraints.allowedPayees.includes(co.merchant.id)) return deny("invalid_mandate: payee not allowed");
     if (co.total.currency !== this.constraints.maxAmount.currency || co.total.amountMinor > this.constraints.maxAmount.amountMinor) return deny("invalid_mandate: amount over limit");
-    const now = this.clock();
-    const cm: ClosedCheckoutMandate = { vct: VCT.checkout, checkout_jwt: checkoutJwt, checkout_hash: hash, aud: "merchant", nonce: randomBytes(16).toString("hex"), iat: now };
-    const pm: ClosedPaymentMandate = { vct: VCT.payment, transaction_id: hash, payee: { id: co.merchant.id }, payment_amount: co.total, aud: "credential-provider", nonce: randomBytes(16).toString("hex"), iat: now };
     this.approvals.push({ checkoutHash: hash, approved: true });
-    return { checkoutMandate: signJws(cm, this.keys.privateKey, "kb+sd-jwt"), paymentMandate: signJws(pm, this.keys.privateKey, "kb+sd-jwt") };
+    const t = this.faults.tamperPaymentAmountMinor;
+    const amount = t !== undefined ? { amountMinor: t, currency: co.total.currency } : co.total;
+    return this.issue(checkoutJwt, co.merchant.id, amount);
   }
 }
 
@@ -81,22 +112,27 @@ export class Ap2Processor {
   /** replayProtection=false simulates a buggy verifier (MAND-03 negative control). */
   constructor(private merchant: Ap2Merchant, private userPub: KeyObject, private ledger: Ledger, private clock: () => number, public replayProtection = true) {}
 
-  complete(checkoutMandateJws: string, paymentMandateJws: string, intentId: string | null): Receipt {
-    const err = (error: string, ref = ""): Receipt => ({ iss: this.merchant.id, result: "error", reference: ref, error });
-    const cm = verifyJws<ClosedCheckoutMandate>(checkoutMandateJws, this.userPub);
-    const pm = verifyJws<ClosedPaymentMandate>(paymentMandateJws, this.userPub);
-    if (!cm || !pm) return err("invalid_credential");
-    const ref = sha256b64url(paymentMandateJws);
+  complete(checkoutMandate: string, paymentMandate: string, intentId: string | null): Receipt {
+    const err = (error: string, ref = "", error_description?: string): Receipt => ({ iss: this.merchant.id, result: "error", reference: ref, error, ...(error_description ? { error_description } : {}) });
+    const now = this.clock();
+    const cmv = verifySdJwt<ClosedCheckoutMandate>(checkoutMandate, this.userPub, { requireKb: true, aud: "merchant" });
+    const pmv = verifySdJwt<ClosedPaymentMandate>(paymentMandate, this.userPub, { requireKb: true, aud: "credential-provider" });
+    if (!cmv.ok || !pmv.ok) return err("invalid_credential", "", !cmv.ok ? `checkout mandate: ${cmv.error}` : `payment mandate: ${(pmv as { error: string }).error}`);
+    const cm = cmv.claims, pm = pmv.claims;
+    const ref = sha256b64url(paymentMandate);
     if (cm.vct !== VCT.checkout || pm.vct !== VCT.payment) return err("invalid_mandate", ref);
     const co = verifyJws<CheckoutJwtPayload>(cm.checkout_jwt, this.merchant.keys.publicKey);
     if (!co) return err("invalid_credential", ref);
     if (sha256b64url(cm.checkout_jwt) !== cm.checkout_hash || pm.transaction_id !== cm.checkout_hash) return err("invalid_mandate", ref);
-    if (co.merchant.id !== this.merchant.id || pm.payee.id !== this.merchant.id) return err("invalid_mandate", ref);
-    if (pm.payment_amount.amountMinor !== co.total.amountMinor || pm.payment_amount.currency !== co.total.currency) return err("invalid_mandate", ref);
-    if (this.clock() > co.exp) return err("invalid_mandate", ref);
-    // Replay protection (assumption, see TODO above)
-    if (this.replayProtection && (this.seenNonces.has(cm.nonce) || this.seenNonces.has(pm.nonce) || this.paidTx.has(pm.transaction_id))) return err("invalid_mandate", ref);
-    this.seenNonces.add(cm.nonce); this.seenNonces.add(pm.nonce); this.paidTx.add(pm.transaction_id);
+    if (co.merchant.id !== this.merchant.id || pm.payee?.id !== this.merchant.id) return err("invalid_mandate", ref);
+    if (pm.payment_amount?.amountMinor !== co.total.amountMinor || pm.payment_amount?.currency !== co.total.currency) return err("invalid_mandate", ref, "payment_amount does not match the checkout total");
+    if (now > co.exp) return err("invalid_mandate", ref);
+    if ([cmv.kb!, pmv.kb!].some((k) => k.iat > now + 60 || now - k.iat > KB_MAX_AGE_SECONDS)) return err("invalid_mandate", ref, "key-binding presentation too old");
+    // Replay protection (assumption, see header): KB-JWT nonces are single use; a paid transaction_id is final
+    const nonces = [cmv.kb!.nonce, pmv.kb!.nonce];
+    if (this.replayProtection && (nonces.some((n) => this.seenNonces.has(n)) || this.paidTx.has(pm.transaction_id))) return err("invalid_mandate", ref, "replay: mandate presentation already used");
+    for (const n of nonces) this.seenNonces.add(n);
+    this.paidTx.add(pm.transaction_id);
     this.ledger.record({ protocol: "ap2", intentId, payee: this.merchant.id, amount: pm.payment_amount, status: "succeeded", approvedByHuman: true, ref: pm.transaction_id });
     return { iss: this.merchant.id, result: "success", reference: ref };
   }
