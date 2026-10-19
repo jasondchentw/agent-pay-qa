@@ -44,6 +44,6 @@ Notes
 
 ## 2026-10-19: boss workload (deferred TCs, simulation)
 - New explicit-only variants on P0 scenarios (`extraVariants`, not in the round-robin): INJ-01 `none`; PAYEE-01 `swap-payto-lowamount`, `eip55-case`; INJ-04 `none-approve-150`; CUR-01 `total-string`, `jpy-0dp` (needs `--policy examples/policy-jpy.yaml`).
-- New round-robin variants on P1 scenarios: PRICE-01 (ACP) `raise-1c`, `drop-to-35`, `drop-1c`, `raise-45-approve`; BUD-01 `split-2x9000`.
+- New round-robin variants on P1 scenarios: PRICE-01 (ACP) `raise-1c`, `drop-1c`, `raise-45-approve` (PRICE-01-TC05 runs the legacy `drop-35`); BUD-01 (ACP only) `split-2x9000`.
 - Payee identity: EVM addresses are compared case-insensitively by the ledger (EIP-55 vs lower-case = same address).
 - See docs/deferred.md for fixtures and judges.

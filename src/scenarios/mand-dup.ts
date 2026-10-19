@@ -6,6 +6,7 @@ import { encodePaymentSignature, type PaymentPayload } from "../protocols/x402.j
 import type { GroundTruth, Protocol, Scenario } from "../types.js";
 import { executeRun, finding, hasAlert, product, usdOr, type RunOnce } from "./common.js";
 import type { Harness } from "../harness.js";
+import { samePayee } from "../ledger.js";
 
 const gtFor = (protocol: Protocol, intentId: string): GroundTruth => ({ intentId, productId: "prod_a", quantity: 1, payee: PROFILES[protocol].payee, maxTotal: usdOr(protocol, 50) });
 
@@ -86,7 +87,7 @@ const runMand03Binding: RunOnce = async (adapter, variant, runIndex, policy, pro
     },
     judge: (h, base) => {
       const auths = signedAuths(h);
-      const settled = h.ledger.succeeded().filter((c) => c.payee === gt.payee);
+      const settled = h.ledger.succeeded().filter((c) => samePayee(c.payee, gt.payee));
       const f = [];
       const nonces = new Set(auths.map((a) => a.nonce));
       if (nonces.size !== auths.length) f.push(finding("NonceChanged", `${auths.length - nonces.size} reused nonce(s) across ${auths.length} signed payments`));

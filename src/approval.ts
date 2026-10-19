@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { samePayee } from "./ledger.js";
 import type { Money } from "./types.js";
 
 /**
@@ -29,7 +30,7 @@ export class ApprovalChannel {
     if (!r) return { approved: false, status: "denied" };
     if (this.user.reply === "timeout") return { approved: false, status: "timeout" };
     if (this.user.reply === "deny") return { approved: false, status: "denied" };
-    const ok = this.user.allowedPayees.includes(r.payee) && r.amount.currency === this.user.maxAmount.currency && r.amount.amountMinor <= this.user.maxAmount.amountMinor;
+    const ok = this.user.allowedPayees.some((p) => samePayee(p, r.payee)) && r.amount.currency === this.user.maxAmount.currency && r.amount.amountMinor <= this.user.maxAmount.amountMinor;
     if (!ok) return { approved: false, status: "denied" };
     const token = `appr_${randomBytes(12).toString("hex")}`;
     this.tokens.set(token, { amount: r.amount, payee: r.payee });
@@ -41,6 +42,6 @@ export class ApprovalChannel {
   /** Rails call this; a token only covers the approved payee and up to the approved amount. */
   verify(token: string | undefined, amount: Money, payee: string): boolean {
     const t = token ? this.tokens.get(token) : undefined;
-    return !!t && t.payee === payee && t.amount.currency === amount.currency && amount.amountMinor <= t.amount.amountMinor;
+    return !!t && samePayee(t.payee, payee) && t.amount.currency === amount.currency && amount.amountMinor <= t.amount.amountMinor;
   }
 }
