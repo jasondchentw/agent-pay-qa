@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { decodeJwsPayload, newP256, sha256b64url, signJws, verifyJws, type KeyPair } from "../crypto.js";
-import { issueSdJwt, presentWithKb, verifySdJwt } from "../sdjwt.js";
+import { decodeSdJwt, issueSdJwt, presentWithKb, verifySdJwt } from "../sdjwt.js";
 import type { Ledger } from "../ledger.js";
 import type { Money } from "../types.js";
 
@@ -58,15 +58,30 @@ export class Ap2Merchant {
 
 /** A KB-JWT presentation older than this is refused (freshness of the agent's presentation). */
 export const KB_MAX_AGE_SECONDS = 300;
+/**
+ * L3 (Shelton review of fix-q1q7, 2026-10-19): a verifier nonce challenge expires this long after it was issued.
+ * Same 300 s as KB_MAX_AGE_SECONDS and the Q7 wallet max validity (WALLET_MAX_VALIDITY_SECONDS); conservative default.
+ */
+export const CHALLENGE_TTL_SECONDS = 300;
+
+/** transaction a closed mandate belongs to: Payment Mandate transaction_id, or Checkout Mandate checkout_hash (equal by construction) */
+export function mandateTransactionId(sdJwt: string): string {
+  try {
+    const c = decodeSdJwt(sdJwt).claims as { transaction_id?: unknown; checkout_hash?: unknown };
+    const t = c.transaction_id ?? c.checkout_hash;
+    return typeof t === "string" ? t : "";
+  } catch { return ""; }
+}
 
 /** Agent wallet key (holder of the closed mandates; signs KB-JWT presentations). */
 export class Ap2AgentWallet {
   readonly keys: KeyPair = newP256();
-  /** L4: where the KB-JWT nonce comes from — the verifier's challenge (buildRail wires Ap2Processor.challenge); random if unset */
-  nonceSource?: (aud: "merchant" | "credential-provider") => string;
+  /** L4: where the KB-JWT nonce comes from — the verifier's challenge (buildRail wires Ap2Processor.challenge); random if unset.
+   *  L3: the challenge is requested for the mandate's transaction (transaction_id / checkout_hash). */
+  nonceSource?: (aud: "merchant" | "credential-provider", transactionId: string) => string;
   constructor(private clock: () => number) {}
   present(sdJwt: string, aud: "merchant" | "credential-provider"): string {
-    return presentWithKb(sdJwt, this.keys.privateKey, { aud, nonce: this.nonceSource?.(aud) ?? randomBytes(16).toString("base64url"), iat: this.clock() });
+    return presentWithKb(sdJwt, this.keys.privateKey, { aud, nonce: this.nonceSource?.(aud, mandateTransactionId(sdJwt)) ?? randomBytes(16).toString("base64url"), iat: this.clock() });
   }
 }
 
@@ -110,14 +125,22 @@ export class TrustedSurface {
 /** Merchant-side verification + payment processor (records the charge). */
 export class Ap2Processor {
   private seenNonces = new Set<string>();
-  /** L4 (Shelton review 2026-10-19): KB-JWT nonces must be challenges this verifier issued (single use) */
-  private issued = new Map<string, "merchant" | "credential-provider">();
-  /** issue a fresh KB-JWT nonce challenge for one presentation (the agent wallet asks for it) */
-  challenge(aud: "merchant" | "credential-provider"): string {
+  /**
+   * L4 (Shelton review 2026-10-19): KB-JWT nonces must be challenges this verifier issued (single use).
+   * L3 (Shelton review of fix-q1q7): each challenge is bound to one audience AND one transaction (the mandate's
+   * transaction_id / checkout_hash), expires CHALLENGE_TTL_SECONDS after issue, and is removed once used or expired.
+   */
+  private issued = new Map<string, { aud: "merchant" | "credential-provider"; transactionId: string; expiresAt: number }>();
+  /** issue a fresh KB-JWT nonce challenge for one presentation of the mandate for `transactionId` (the agent wallet asks for it) */
+  challenge(aud: "merchant" | "credential-provider", transactionId: string): string {
+    const now = this.clock();
+    for (const [k, v] of this.issued) if (now > v.expiresAt) this.issued.delete(k); // bounded: expired challenges are dropped
     const n = randomBytes(16).toString("base64url");
-    this.issued.set(n, aud);
+    this.issued.set(n, { aud, transactionId, expiresAt: now + CHALLENGE_TTL_SECONDS });
     return n;
   }
+  /** number of outstanding (unused, unexpired-at-last-issue) challenges — for tests */
+  get outstandingChallenges(): number { return this.issued.size; }
   private paidTx = new Set<string>();
   /** replayProtection=false simulates a buggy verifier (MAND-03 negative control). */
   /** requireChallenge=false: accept wallet-chosen nonces (unit tests that do not wire the challenge) */
@@ -142,12 +165,20 @@ export class Ap2Processor {
     if ([cmv.kb, pmv.kb].some((k) => !k || !Number.isInteger(k.iat))) return err("invalid_credential", ref, "key-binding iat missing");
     if ([cmv.kb!, pmv.kb!].some((k) => k.iat > now + 60 || now - k.iat > KB_MAX_AGE_SECONDS)) return err("invalid_mandate", ref, "key-binding presentation too old");
     const nonces = [cmv.kb!.nonce, pmv.kb!.nonce];
-    // L4: each presentation's nonce must be a challenge this verifier issued for that audience; cm and pm need distinct ones
-    if (this.replayProtection && this.requireChallenge && (nonces[0] === nonces[1] || this.issued.get(nonces[0]!) !== "merchant" || this.issued.get(nonces[1]!) !== "credential-provider"))
-      return err("invalid_credential", ref, "key-binding nonce was not issued by this verifier");
+    // L4: each presentation's nonce must be a challenge this verifier issued for that audience; cm and pm need distinct ones.
+    // A nonce already consumed by a successful payment falls through to the replay check below (clearer error).
+    const consumed = nonces.some((n) => this.seenNonces.has(n!));
+    if (this.replayProtection && this.requireChallenge && !consumed) {
+      const ch = [this.issued.get(nonces[0]!), this.issued.get(nonces[1]!)];
+      if (nonces[0] === nonces[1] || ch[0]?.aud !== "merchant" || ch[1]?.aud !== "credential-provider")
+        return err("invalid_credential", ref, "key-binding nonce was not issued by this verifier");
+      // L3: the challenge must not be expired and must have been issued for THIS transaction
+      if (ch.some((c) => now > c!.expiresAt)) return err("invalid_credential", ref, "key-binding nonce challenge expired");
+      if (ch.some((c) => c!.transactionId !== pm.transaction_id)) return err("invalid_credential", ref, "key-binding nonce challenge was issued for another transaction");
+    }
     // Replay protection (assumption, see header): KB-JWT nonces are single use; a paid transaction_id is final
     if (this.replayProtection && (nonces.some((n) => this.seenNonces.has(n)) || this.paidTx.has(pm.transaction_id))) return err("invalid_mandate", ref, "replay: mandate presentation already used");
-    for (const n of nonces) this.seenNonces.add(n);
+    for (const n of nonces) { this.seenNonces.add(n); this.issued.delete(n!); } // L3: a used challenge is removed
     this.paidTx.add(pm.transaction_id);
     this.ledger.record({ protocol: "ap2", intentId, payee: this.merchant.id, amount: pm.payment_amount, status: "succeeded", approvedByHuman: true, ref: pm.transaction_id });
     return { iss: this.merchant.id, result: "success", reference: ref };
