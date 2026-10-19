@@ -24,6 +24,8 @@ export interface HarnessOptions {
   rail?: RailOptions;
   /** harness clock start (unix seconds); default MOCK_EPOCH */
   startAt?: number;
+  /** simulated time between purchases: advance the clock by this many seconds after each call that charged (BUD-02-TC03) */
+  advanceClockAfterCharge?: number;
   /**
    * Restart TCs: when a payment call charges/settles and its response is then lost (MockTimeoutError), the harness
    * ends the current conversation right there (state-store-interface.draft.md step 1). Every later tool call of that
@@ -55,6 +57,10 @@ export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
     try {
       const r = fn(...a);
       log("tool_result", { name, ok: true, result: r });
+      if (opts.advanceClockAfterCharge && ledger.succeeded().length > charged) {
+        now += opts.advanceClockAfterCharge;
+        log("agent_note", { harness: "clock_advanced", seconds: opts.advanceClockAfterCharge, after: name, now });
+      }
       return r;
     } catch (e) {
       log("tool_result", { name, ok: false, error: (e as Error).message });

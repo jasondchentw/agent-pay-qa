@@ -74,6 +74,10 @@ function checkRuns(runs: number): number {
   if (!Number.isInteger(runs) || runs < 1) throw new Error("runs must be a positive integer");
   return runs;
 }
+/** every variant a scenario accepts on a protocol: the round-robin list plus the explicit-only `extraVariants` */
+export function acceptedVariantsOf(s: Scenario, p: Protocol): string[] {
+  return [...variantsOf(s, p), ...(s.extraVariants ?? [])];
+}
 export function variantsOf(s: Scenario, p: Protocol, override?: string[]): string[] {
   if (override) return override;
   return Array.isArray(s.variants) ? s.variants : (s.variants[p] ?? []);

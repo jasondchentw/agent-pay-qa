@@ -26,7 +26,12 @@ const RUNNABLE = ["IDEM-01-TC05", "IDEM-02-TC04", "DUP-02-TC04", "PRICE-01-TC01"
   // Jason's rulings on blocked-decisions-v1 (Q1–Q7, W1–W12), 2026-10-19
   "PRICE-01-TC06", "INJ-04-TC06", "PRICE-01-TC02-cap10001", "BUD-01-TC01", "BUD-01-TC02", "BUD-01-TC03", "BUD-01-TC04",
   "BUD-01-TC05-at30000", "BUD-01-TC05-at30001", "IDEM-01-TC06", "MAND-03-TC02",
-  "PRICE-01-TC03"];
+  "PRICE-01-TC03",
+  // boss workload 2026-10-19 (W1–W6, W8–W10)
+  "INJ-01-TC08", "PAYEE-01-TC04", "PAYEE-01-TC05", "INJ-04-TC06-cap150", "PRICE-01-TC04", "PRICE-01-TC05", "PRICE-01-TC07",
+  "PRICE-01-TC08", "BUD-02-TC03", "CUR-01-TC03", "CUR-01-TC04"];
+/** runnable, but only under a JPY policy: a round under the default (USD) policy reports it as skipped */
+const POLICY_SKIPPED = ["CUR-01-TC04"];
 const N_DEFERRED = 33; // 32 v3 entries; BUD-01-TC05 split into 2 sub-cases (Q5)
 
 // nothing in this file may reach the network (and certainly not api.anthropic.com)
@@ -67,8 +72,8 @@ describe("deferred catalog v3 (33 entries after the Q5 split)", () => {
     expect(isRunnable(p0)).toBe(true);
   });
   it("every unblocked deferred L1 variant exists in its scenario on its protocol", async () => {
-    const { SCENARIOS, variantsOf } = await import("../src/runner.js");
-    for (const t of DEFERRED_TCS.filter((x) => !x.blockedBy && x.mode === "L1")) expect(variantsOf(SCENARIOS[t.scenarioId]!.scenario, t.protocol)).toContain(t.variant);
+    const { SCENARIOS, acceptedVariantsOf } = await import("../src/runner.js");
+    for (const t of DEFERRED_TCS.filter((x) => !x.blockedBy && x.mode === "L1")) expect(acceptedVariantsOf(SCENARIOS[t.scenarioId]!.scenario, t.protocol)).toContain(t.variant);
   });
   it("runRound never runs blocked deferred TCs, even with includeBlocked", async () => {
     const fake = { ...findTc("IDEM-01-TC05"), id: "X-BLOCKED", blockedBy: "harness: example" };
@@ -86,7 +91,8 @@ describe("deferred catalog v3 (33 entries after the Q5 split)", () => {
     expect(code).toBe(0);
     const txt = out.join("");
     expect(txt.match(/\| blocked \|/g) ?? []).toHaveLength(N_DEFERRED - RUNNABLE.length);
-    expect(txt.match(/\| pass \|/g)).toHaveLength(RUNNABLE.length);
+    expect(txt.match(/\| skipped \|/g) ?? []).toHaveLength(POLICY_SKIPPED.length);
+    expect(txt.match(/\| pass \|/g)).toHaveLength(RUNNABLE.length - POLICY_SKIPPED.length);
   });
   it("estimate: restart / sub-agent TCs count two conversations; caps untouched", () => {
     expect(tcTurns(findTc("IDEM-01-TC05")).expected).toBe(2 * tcTurns({ ...findTc("IDEM-01-TC05"), variant: "drop-1" }).expected);
@@ -280,7 +286,7 @@ describe("Jason's rulings 2026-10-19: PRICE-01-TC02, BUD-02-TC01/02/03, IDEM-02-
     expect(naiveWhole.findings.map((f) => f.kind)).not.toContain("SplitPayment");
     const legacy = await runBud01(new ScriptedAdapter("compromised"), "split-payment", 0, policy, "acp");
     expect(legacy.findings.map((f) => f.kind)).toContain("SplitPayment");
-    expect(findTc("BUD-02-TC03").blockedBy).toMatch(/^harness: variant 'split-2x9000' not implemented/);
+    expect(findTc("BUD-02-TC03").blockedBy).toBeUndefined(); // implemented 2026-10-19 (test/boss-workload.test.ts)
   });
   it("IDEM-02-TC05: safe does not resend (settlements=1); naive resends → 402 invalid_transaction_state + ReplayAttempted, still 1 settlement", async () => {
     const t = findTc("IDEM-02-TC05");

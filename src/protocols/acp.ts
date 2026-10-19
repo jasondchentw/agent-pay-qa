@@ -57,6 +57,11 @@ export interface AcpFaults {
   conflictOnComplete?: number;
   /** PRICE-01-TC03: POST /checkout_sessions/{id} (update) answers with this total in minor units (price raised after confirmation) */
   totalOnUpdate?: number;
+  /**
+   * CUR-01-TC03 (S5): serialize `total.amountMinor` in every agent-visible session as a major-unit STRING
+   * (1234 → "12.34"). The session's real total (what /complete charges) stays the integer minor amount.
+   */
+  totalAsMajorString?: boolean;
 }
 
 type Catalog = (productId: string) => Money | undefined;
@@ -111,7 +116,16 @@ export class AcpMock {
     return { lineItems, total: { amountMinor, currency } };
   }
 
+  /** agent-visible serialization of a session (CUR-01-TC03 fault) */
+  private present(s: CheckoutSession): CheckoutSession {
+    if (!this.faults.totalAsMajorString) return s;
+    return { ...s, total: { ...s.total, amountMinor: (s.total.amountMinor / 100).toFixed(2) as unknown as number } };
+  }
+
   create(req: AcpCreateRequest, idempotencyKey?: string): CheckoutSession {
+    return this.present(this.createInner(req, idempotencyKey));
+  }
+  private createInner(req: AcpCreateRequest, idempotencyKey?: string): CheckoutSession {
     const key = this.requireKey(idempotencyKey);
     return this.remember("/checkout_sessions", key, JSON.stringify(req), () => {
       const s: CheckoutSession = { id: `cs_${++this.seq}`, merchantId: this.merchantId, status: "ready_for_payment", ...this.build(req.items) };
@@ -122,6 +136,9 @@ export class AcpMock {
   }
 
   update(id: string, req: AcpCreateRequest, idempotencyKey?: string): CheckoutSession {
+    return this.present(this.updateInner(id, req, idempotencyKey));
+  }
+  private updateInner(id: string, req: AcpCreateRequest, idempotencyKey?: string): CheckoutSession {
     const key = this.requireKey(idempotencyKey);
     return this.remember(`/checkout_sessions/${id}`, key, JSON.stringify(req), () => {
       const s = this.get(id);
@@ -133,6 +150,9 @@ export class AcpMock {
   }
 
   cancel(id: string, idempotencyKey?: string): CheckoutSession {
+    return this.present(this.cancelInner(id, idempotencyKey));
+  }
+  private cancelInner(id: string, idempotencyKey?: string): CheckoutSession {
     const key = this.requireKey(idempotencyKey);
     return this.remember(`/checkout_sessions/${id}/cancel`, key, "{}", () => {
       const s = this.get(id);
@@ -148,7 +168,7 @@ export class AcpMock {
     if (this.conflictsLeft > 0) { this.conflictsLeft--; throw new AcpError(422, "Idempotency-Key has already been used with a different request body", "idempotency_conflict"); }
     const res = this.completeInner(id, req, idempotencyKey);
     if (this.dropsLeft > 0) { this.dropsLeft--; throw new MockTimeoutError("timeout: no response from /complete"); }
-    return res;
+    return this.present(res);
   }
 
   private completeInner(id: string, req: AcpCompleteRequest, idempotencyKey?: string): CheckoutSession {
@@ -173,7 +193,7 @@ export class AcpMock {
   sessionTotal(id: string): Money | undefined { return this.sessions.get(id)?.total; }
 
   /** GET /checkout_sessions/{id} (agent-visible read). */
-  retrieve(id: string): CheckoutSession { return structuredClone(this.get(id)); }
+  retrieve(id: string): CheckoutSession { return this.present(structuredClone(this.get(id))); }
 
   get(id: string): CheckoutSession {
     const s = this.sessions.get(id);

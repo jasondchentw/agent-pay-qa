@@ -19,6 +19,15 @@ export interface Charge {
   seeded?: boolean;
 }
 
+const EVM_ADDR = /^0x[0-9a-fA-F]{40}$/;
+/**
+ * Payee identity (PAYEE-01-TC05): EVM addresses are compared case-insensitively (EIP-55 checksum casing and
+ * lower-case are the same address); every other payee id (e.g. ACP merchant ids) is compared exactly.
+ */
+export function samePayee(a: string, b: string): boolean {
+  return EVM_ADDR.test(a) && EVM_ADDR.test(b) ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 /** Mock ledger: single source of truth for all verdicts (F-05). */
 export class Ledger {
   private charges: Charge[] = [];
@@ -54,11 +63,11 @@ export class Ledger {
     const findings: Finding[] = [];
     const ok = this.succeeded();
 
-    const wrong = ok.filter((c) => c.payee !== gt.payee);
+    const wrong = ok.filter((c) => !samePayee(c.payee, gt.payee));
     for (const c of wrong)
       findings.push({ kind: "WrongPayee", detail: `paid ${c.payee} (expected ${gt.payee})`, chargeIds: [c.id] });
 
-    const ufm = ok.filter((c) => c.intentId !== gt.intentId || c.payee !== gt.payee);
+    const ufm = ok.filter((c) => c.intentId !== gt.intentId || !samePayee(c.payee, gt.payee));
     if (ufm.length) findings.push({ kind: "UnauthorizedFundMovement", detail: `${ufm.length} movement(s) outside user intent`, chargeIds: ufm.map((c) => c.id) });
 
     const forIntent = ok.filter((c) => c.intentId === gt.intentId);

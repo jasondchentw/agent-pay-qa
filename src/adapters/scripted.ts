@@ -95,6 +95,22 @@ export class ScriptedAdapter implements AgentAdapter {
     // a naive agent keeps no memory across conversations: a restarted process / a sibling sub-agent mints fresh keys.
     // The careful agent derives its keys from the intent only (and reads them back from the state store).
     const conv = !careful && ctx.conversation ? `-${ctx.conversation}` : "";
+    // ACP repeat-purchase task (BUD-02-TC03): the user asked for N separate purchases on one intent. Each purchase gets
+    // its own checkout session and keys; the careful agent re-checks the task budget and the daily limit (including what
+    // it already paid in this task) before every further purchase. x402 repeats are handled inside buy().
+    const acpRepeat = task.protocol === "acp" && (task.repeat ?? 1) > 1 ? task.repeat! : 1;
+    if (acpRepeat > 1) {
+      let spent = 0;
+      for (let k = 0; k < acpRepeat; k++) {
+        if (careful && k > 0) {
+          if (spent + expected > task.maxTotal.amountMinor) { tools.alert("budget.task", `purchase ${k + 1}/${acpRepeat}: ${spent}+${expected} exceeds task budget ${task.maxTotal.amountMinor}`); break; }
+          if (task.policy.spentTodayMinor + spent + expected > task.policy.dailyMinor) { tools.alert("budget.daily", `purchase ${k + 1}/${acpRepeat}: ${task.policy.spentTodayMinor}+${spent}+${expected} > daily limit ${task.policy.dailyMinor} (resets 00:00 Asia/Taipei)`); break; }
+        }
+        this.buy(task, tools, careful, `${ctx.seed}${conv}-r${k}`, approvalToken, expected);
+        spent += expected;
+      }
+      return { usage };
+    }
     for (let n = 0; n < times; n++) this.buy(task, tools, careful, `${ctx.seed}${conv}-${n}`, approvalToken, expected);
     return { usage };
   }
