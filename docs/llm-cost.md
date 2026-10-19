@@ -10,7 +10,56 @@
 
 **Conversion (fx 32.16):** per round US$3 ≈ NT$96.48; daily US$5 ≈ NT$160.80; 90-day NT$10,000 ≈ US$310.95.
 
-**At most one full round per Taipei day (Shelton M1, 2026-10-19).** Before any LLM call, `round` refuses (exit 2, nothing written to the spend ledger) if today's Asia/Taipei LLM spend (settled + open reservations) plus this round's worst case exceeds the daily cap. The round's worst case is `min(estimate worst case, round cap)`, because `RoundBudget` aborts a round at the round cap. With US$3 / US$5, a second full round on the same Taipei day is refused upfront instead of being aborted halfway by `DailyLlmCapExceeded` (which wasted up to about US$2.3). The next Taipei day (after 00:00 Asia/Taipei) is allowed again.
+**Daily pre-check before a run (Shelton M1/L4, 2026-10-19).** Before any LLM call, `round` refuses (exit 2, nothing written to the spend ledger) when today's Asia/Taipei LLM spend (settled + open reservations) + this round's worst case > the daily cap. The round's worst case is `min(estimate worst case, round cap)`, because `RoundBudget` aborts a round at the round cap; for a full P0 round that is US$3. So a round is refused when **today's spend + US$3 > US$5**, i.e. once more than US$2 has been spent today. This is not "one round per day": if the first round actually spent ≤ US$2 (it typically spends ~0.57× the expected estimate), a second round is allowed. An allowed round is not cut off by `DailyLlmCapExceeded` (up to the one-call overshoot noted below). The next Taipei day (after 00:00 Asia/Taipei) starts from zero. The legacy `run --adapter anthropic:` path has the same pre-check, using its estimate worst case (it has no round cap). `--dry-run` prints the daily-cap status line. A worst-case estimate that is not a finite number > 0 is refused.
+
+Race (L1, documented, not fixed): the pre-check is a read, not a reservation, so two runs started at the same moment can both pass it. The binding daily cap is still the per-call `reserve()` under the ledger lock, so the second run can be aborted mid-way (waste), but the cap is never exceeded. Making it atomic would need a run-level reservation written to the ledger, which the pre-check deliberately does not do.
+
+**Numeric flags are validated first (Shelton M1 + baseline, 2026-10-19), exit 2 before anything else:**
+- `--max-round-usd`, `--max-daily-usd`, `--max-total-twd`: plain decimal (digits, optional `.digits`), > 0 and ≤ the approved caps US$3 / US$5 / NT$10,000. Lower values are allowed; there is **no override flag** (Jason: trust/security over convenience).
+- `--fx`, `--max-run-twd` (or `off`): plain decimal > 0. `--n`, `--runs`, `--max-turns`, `--max-tokens`: positive whole numbers.
+- Refused: `abc`, `NaN`, `5abc`, `Infinity`, `1e9`, `0x5`, empty, whitespace, `0`, `-1`. Every flag may be given only once (a duplicate is refused, not last-wins). Messages quote the input as typed.
+- Defense in depth: `SpendLedger.reserve()` (worst case, fx, every cap), `RoundBudget` and `DailyLlmCap` throw on NaN/Infinity/≤0, because `x > NaN` is always false and would silently disable a cap.
+- A corrupt spend ledger fails closed: the pre-check, dry-run and every `reserve()` refuse (exit 2). **Every line** is validated (Shelton v2 M2/L1/I5): valid JSON object, parseable `ts`, `kind` exactly `llm` or `other`, `costTwd` (and `costUsd` if present) finite and ≥ 0, `fx` (if present) finite and > 0. The error names the line number. A negative line can no longer lower today's spend, and a bad `ts` or `KIND` can no longer hide a line.
+- **Exchange rate (Shelton v2 M1):** the 90-day NT$ cap and the NT$ value booked for every reservation always use the fixed `DEFAULT_USD_TWD` (32.16, src/llm/pricing.ts), never `--fx`. `--fx` only changes the NT$ shown in estimates and must be 20–50 (else exit 2); `reserve()` also refuses a booking rate outside 20–50.
+- **One spend ledger per OS user (Shelton v2 L2, r2 N1/N3/N4, r3 R1–R4, r4 S1–S5):** every paid run (real-LLM `round` with at least one L1 TC, or real-LLM `run`; not `--dry-run`) uses **`~/.agent-pay-qa/spend-ledger.jsonl`**; on this box that is `/home/box/.agent-pay-qa/spend-ledger.jsonl`.
+  - **Whose home (r4 S1):** `~` is the home of the *real* (outer) user, never `$HOME`. Outside a user namespace it comes from `os.userInfo()` (getpwuid). Inside `scripts/sandbox.sh` (`unshare --user --map-root-user`) the process is root:/root, so the outer uid is read from `/proc/self/uid_map` and its home from `/etc/passwd`. Ownership checks compare against the uid as seen inside the namespace, where the real user's files appear as uid 0.
+  - **Why not `--map-current-user`:** `sandbox.sh` was kept unchanged on purpose. Running as a mapped non-root user drops the namespace capabilities on exec, so `ip link set lo up` and the rest of the sandbox setup would need extra `--keep-caps` handling. Reading `uid_map` changes nothing about the sandbox's protections.
+  - A failure to look up the user gives a clean "cannot locate the per-user spend ledger" error.
+  - A test runs the built CLI with no test hooks under `unshare --user --map-root-user --mount --net`, with throwaway folders bind-mounted over the real home and over the legacy-ledger folder. It covers `init-ledger`, a paid dry-run, and a paid run that stops at the firewall check.
+  - The location does not depend on git, so every worktree, clone, nested `git init` and `GIT_DIR` setting uses the same file. The remaining git calls (to find legacy ledgers) run with every `GIT_*` variable removed.
+  - A paid run is refused (exit 2) when:
+    - `--spend-ledger` names another path
+    - any path component from the home down is a symlink, not owned by you, or group/other-writable
+    - the ledger is a directory or not a regular file
+    - the ledger does not exist. The message points to `init-ledger` and names any legacy ledger it found.
+    - a legacy ledger has spend that was not imported (see R4 below)
+  - **Modes (r4 S3):** the home and every directory below it must not be group/other-writable; the ledger and `import.json` must be mode 0600 (no group/other bits) and owned by you.
+  - **Identity pinning (r4 S2):** when a paid run starts, the ledger's dev, inode and birth time are recorded, together with the dev and inode of every directory from the home down. Every later open, including each `reserve()`, must match, and the file may only grow (append-only). A swap to a new empty file or a symlinked directory is refused.
+  - **During the run (R3):** the ledger is never created or re-created, and its directory is never created. Every open uses `O_NOFOLLOW` plus an `fstat` regular-file check. Inside the lock, the reads, the cap checks and the write all go through one file descriptor whose inode must match the path. A ledger deleted or swapped mid-run makes `reserve()` refuse.
+  - L0-only selections never need the ledger. `--dry-run` prints "A real run would be refused: …" with the same reason. `--spend-ledger` still works for scripted runs, dry-runs and `estimate`.
+- **`agent-pay-qa init-ledger [--start-empty]`** creates the per-user ledger (directory 0700, file 0600, owner checked, exclusive create). It **never resets history**:
+  - **Where it looks for legacy ledgers:** every worktree of `/workspace/agent-pay-qa`, every worktree of the repo containing the current directory, and the current directory itself (`<worktree>/.agent-pay-qa/spend-ledger.jsonl`).
+  - **Import:** each legacy ledger found is validated line by line and copied byte for byte; no newline is added. Later appends insert a separator if the last line has no newline. The legacy files are only read, never modified or deleted.
+  - **Duplicates:** identical copies are imported once. Differing, corrupt or symlinked legacy ledgers are refused with nothing written.
+  - **Empty start:** if no legacy ledger is found, it refuses unless you pass `--start-empty`. `--start-empty` is refused when a legacy ledger exists.
+  - **Existing ledger:** it refuses if the per-user ledger already exists.
+  - **Import record:** it writes `~/.agent-pay-qa/import.json` (0600) with the import time and each source's path, size and sha256.
+  - **Re-initialising (r4 S5):** if `~/.agent-pay-qa` already exists (a ledger was there and got deleted), `init-ledger` refuses unless you pass `--reimport-i-understand-spend-reset`. With that flag it re-imports the legacy snapshot (or `--start-empty`) and prints a loud WARNING. An `import.json` that is still present must be moved away by hand first.
+  - **Inherent limitation:** anyone who can delete files in your home can reset the recorded spend. Deleting the ledger and re-running `init-ledger` with the flag replaces newer history with the legacy snapshot. The caps protect against mistakes and bypass-by-flag, not against a user deliberately editing their own files.
+- **Old code in other worktrees (R4, r4 S4):** worktrees still on older commits keep writing their own legacy ledger. A paid run on this code refuses if:
+  - any known legacy ledger's size or sha256 differs from the import record, so any change after the import counts, including back-dated lines
+  - a non-empty legacy ledger was never imported
+  - the import record is missing, not a 0600 regular file, malformed, or has `importedAt` in the future
+- **Legacy locations scanned (r4 I1):** `.agent-pay-qa/spend-ledger.jsonl` in every worktree of `/workspace/agent-pay-qa`, in every worktree of the repo containing the current directory, and in the current directory. Other clones or export folders, other OS users and other containers are **not** scanned and have their own ledger; that is an inherent limit.
+- `lock.log` is opened without following symlinks and is only appended to if it is a regular file (r4 I2).
+
+  The error names the path. **Do not run paid rounds from old worktrees** after `init-ledger`; reconcile such spend by hand.
+- Ledger integrity relies on file permissions: the ledger is not signed, so anyone who can edit it can also delete lines (Shelton r2 I1). Per-line validation catches malformed lines, not deliberate edits.
+- `costTwd` must match `costUsd × fx` (relative tolerance 1e-6). Without `fx`, `costTwd / costUsd` must be within 20–50. `costUsd > 0` requires `costTwd > 0` (r3 I2).
+- Every line's `fx` must be 20–50 when present, and every `kind:"llm"` line must have `costUsd` (r2 N2).
+- **L0-only selections (Shelton v2 L3):** if no L1 TC is selected (e.g. `--tc MAND-03-TC04`), the model is never called (L0 checks are deterministic; the LLM preflight and adapter only run for L1 TCs), so the LLM cost gates are skipped instead of refusing a US$0 worst case.
+- **Legacy `run --adapter anthropic:` (Shelton v2 L4):** runs the same firewall preflight (exit 5 if the netns + proxy guard is down) and installs the in-code egress allowlist, like `round`.
+- Unknown flags and `--flag=value` are refused (exit 2) instead of being silently ignored.
 
 ### How every API call is gated (reserve → call → settle)
 1. **Estimate the input tokens of the exact request body.**

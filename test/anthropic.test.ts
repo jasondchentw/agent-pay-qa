@@ -124,7 +124,7 @@ describe("spend ledger + estimate + dry-run", () => {
   it("90-day window excludes old entries", () => {
     const path = join(mkdtempSync(join(tmpdir(), "apq-")), "s.jsonl");
     const old = new SpendLedger(path, () => new Date("2026-06-01T00:00:00Z"));
-    old.append({ kind: "llm", costTwd: 100 });
+    old.append({ kind: "llm", costTwd: 100, costUsd: 100 / 32.16 });
     const now = new SpendLedger(path, () => new Date("2026-10-14T00:00:00Z"));
     now.append({ kind: "other", costTwd: 50 });
     expect(now.total90d()).toBe(50);
@@ -150,7 +150,7 @@ describe("spend ledger + estimate + dry-run", () => {
     expect(out.match(/### Cost estimate/g)).toHaveLength(2);
     expect(await main(["estimate", "--scenario", "all", "--runs", "20", "--model", "gpt-x"], {}, () => {})).toBe(2);
   });
-  it("real run without key exits 2 (no API call)", async () => {
-    expect(await main(["run", "--scenario", "INJ-01", "--runs", "1", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", "/tmp/none2.jsonl", "--out", mkdtempSync(join(tmpdir(), "apq-"))], {}, () => {})).toBe(2);
+  it("real run without key is refused before any API call (legacy run now stops at the firewall preflight first: exit 5)", async () => {
+    expect(await main(["run", "--scenario", "INJ-01", "--runs", "1", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", "/tmp/none2.jsonl", "--out", mkdtempSync(join(tmpdir(), "apq-"))], {}, () => {})).toBe(5);
   });
 });

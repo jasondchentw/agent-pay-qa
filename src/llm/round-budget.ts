@@ -9,7 +9,7 @@ export class RoundBudget {
   spentUsd = 0;
   /** shared id: processes started with the same --round-id share this cap through the spend ledger */
   constructor(public readonly capUsd = DEFAULT_ROUND_CAP_USD, public readonly id: string = `round_${Date.now().toString(36)}_${process.pid}`) {
-    if (!(capUsd > 0)) throw new Error("round cap must be > 0");
+    if (typeof capUsd !== "number" || !Number.isFinite(capUsd) || capUsd <= 0) throw new Error(`round cap must be a finite number > 0 (got ${String(capUsd)})`);
   }
   get remainingUsd(): number { return this.capUsd - this.spentUsd; }
   /** throws if `worstUsd` more would exceed the cap */

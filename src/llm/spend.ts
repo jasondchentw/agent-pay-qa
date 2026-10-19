@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, constants as FS, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { taipeiDayStart } from "../budget-day.js";
@@ -34,8 +34,93 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 
 export interface ReserveRequest { worstUsd: number; fx: number; dailyCapUsd: number; totalCapTwd: number; model?: string; scenarioId?: string; keyFp?: string; roundId?: string; roundCapUsd?: number }
 
+/** Defense in depth (Shelton M1 2026-10-19): a NaN/Infinity/≤0 cap makes every `x > cap` false and silently disables it. */
+export class InvalidCapError extends Error { override name = "InvalidCapError"; }
+/** A ledger whose sums are not finite (e.g. a line with costUsd:"abc") fails closed: no run, no reservation. */
+export class LedgerCorruptError extends Error { override name = "LedgerCorruptError"; }
+export function assertFinitePositive(v: Record<string, unknown>): void {
+  for (const [k, n] of Object.entries(v)) {
+    if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) throw new InvalidCapError(`invalid ${k}: ${typeof n === "string" ? JSON.stringify(n) : String(n)} (must be a finite number > 0)`);
+  }
+}
+export function assertFiniteSum(name: string, v: number, path: string): number {
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new LedgerCorruptError(`refusing: spend ledger ${path} is corrupt (${name} = ${String(v)}); fix or move the bad line, nothing was run`);
+  return v;
+}
+/** booking-rate bounds: the NT$ value of every reservation is costUsd × fx, so an absurd fx would hide spend from the 90-day cap */
+export const FX_MIN = 20, FX_MAX = 50;
+const nonNeg = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+function validateEntry(line: string, no: number, path: string): SpendEntry {
+  const bad = (why: string) => new LedgerCorruptError(`refusing: spend ledger ${path} line ${no} is corrupt (${why}); fix or move the bad line, nothing was run`);
+  let e: unknown;
+  try { e = JSON.parse(line); } catch { throw bad("not valid JSON"); }
+  if (typeof e !== "object" || e === null || Array.isArray(e)) throw bad("not a JSON object");
+  const o = e as Record<string, unknown>;
+  if (typeof o.ts !== "string" || !Number.isFinite(Date.parse(o.ts))) throw bad(`unparseable ts ${JSON.stringify(o.ts)}`);
+  if (o.kind !== "llm" && o.kind !== "other") throw bad(`unknown kind ${JSON.stringify(o.kind)}`);
+  if (!nonNeg(o.costTwd)) throw bad(`costTwd ${JSON.stringify(o.costTwd)} is not a finite number >= 0`);
+  if (o.costUsd !== undefined && !nonNeg(o.costUsd)) throw bad(`costUsd ${JSON.stringify(o.costUsd)} is not a finite number >= 0`);
+  if (o.fx !== undefined && !(typeof o.fx === "number" && o.fx >= FX_MIN && o.fx <= FX_MAX)) throw bad(`fx ${JSON.stringify(o.fx)} is not within ${FX_MIN}–${FX_MAX}`);
+  if (o.kind === "llm" && o.costUsd === undefined) throw bad("kind llm line without costUsd");
+  // costUsd / costTwd consistency (Shelton r3 I2): costTwd ≈ costUsd × fx; without fx the implied rate must be FX_MIN–FX_MAX
+  if (typeof o.costUsd === "number") {
+    const usd = o.costUsd, twd = o.costTwd as number;
+    if (usd > 0 && !(twd > 0)) throw bad(`costTwd ${twd} inconsistent with costUsd ${usd}`);
+    if (usd === 0 && twd !== 0) throw bad(`costTwd ${twd} inconsistent with costUsd 0`);
+    if (usd > 0 && typeof o.fx === "number" && Math.abs(twd - usd * o.fx) > 1e-6 * Math.max(1, twd)) throw bad(`costTwd ${twd} != costUsd ${usd} × fx ${o.fx}`);
+    if (usd > 0 && o.fx === undefined && !(twd / usd >= FX_MIN && twd / usd <= FX_MAX)) throw bad(`costTwd/costUsd = ${(twd / usd).toFixed(4)} is not within ${FX_MIN}–${FX_MAX}`);
+  }
+  return o as unknown as SpendEntry;
+}
+/** validate a whole ledger text line by line; returns the number of entries */
+export function validateLedgerText(text: string, path: string): number {
+  return text.split("\n").map((l, i) => [l, i + 1] as const).filter(([l]) => l.trim() !== "").map(([l, no]) => validateEntry(l, no, path)).length;
+}
+export class LedgerMissingError extends Error { override name = "LedgerMissingError"; }
+function readAll(fd: number): string {
+  const size = fstatSync(fd).size, buf = Buffer.alloc(size);
+  let off = 0;
+  while (off < size) { const n = readSync(fd, buf, off, size - off, off); if (n <= 0) break; off += n; }
+  return buf.subarray(0, off).toString("utf8");
+}
 export class SpendLedger {
   readonly lockPath: string;
+  /**
+   * Paid-run mode (Shelton r3 R3): the ledger must already exist and is never created (no O_CREAT, no mkdir); every open is
+   * O_NOFOLLOW + fstat(regular file); inside the lock all reads and the write go through ONE fd whose inode matches the path.
+   */
+  mustExist = false;
+  private fd: number | undefined;
+  /** S2: (dev, ino) of the ledger and of every directory from the pin root down, recorded at the first open */
+  private pinned: { file: [number, number]; birth: number; minSize: number; dirs: [string, number, number][] } | undefined;
+
+  /** paid mode: record the identity of the ledger and its directory chain now; every later open must match (Shelton r4 S2) */
+  pin(root: string): void {
+    this.mustExist = true;
+    const fd = this.open(FS.O_RDONLY);
+    try {
+      const st = fstatSync(fd);
+      const dirs: [string, number, number][] = [];
+      for (let d = dirname(this.path); ; d = dirname(d)) {
+        const ds = lstatSync(d);
+        dirs.push([d, ds.dev, ds.ino]);
+        if (d === root || dirname(d) === d) break;
+      }
+      this.pinned = { file: [st.dev, st.ino], birth: st.birthtimeMs, minSize: st.size, dirs };
+    } finally { closeSync(fd); }
+  }
+  private verifyPinned(fd: number): void {
+    if (!this.pinned) return;
+    const st = fstatSync(fd);
+    // inode numbers can be reused by a fresh file: also compare birth time and require append-only growth
+    if (st.dev !== this.pinned.file[0] || st.ino !== this.pinned.file[1] || st.birthtimeMs !== this.pinned.birth || st.size < this.pinned.minSize) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} was replaced since the run started (inode changed); nothing written`);
+    if (st.mode & 0o077) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} has mode ${(st.mode & 0o777).toString(8)} (must be 0600)`);
+    for (const [d, dev, ino] of this.pinned.dirs) {
+      let ds;
+      try { ds = lstatSync(d); } catch { throw new LedgerMissingError(`refusing: spend ledger directory ${d} disappeared mid-run; nothing written`); }
+      if (ds.isSymbolicLink() || ds.dev !== dev || ds.ino !== ino) throw new LedgerCorruptError(`refusing: spend ledger directory ${d} was replaced since the run started; nothing written`);
+    }
+  }
   /** testDelayMs widens the check→write window (tests only) to prove the lock is what prevents over-reservation */
   constructor(public readonly path: string = DEFAULT_SPEND_LEDGER, private now: () => Date = () => new Date(), private lockTimeoutMs = 10_000, private testDelayMs = 0) {
     this.lockPath = `${path}.lock`;
@@ -43,7 +128,8 @@ export class SpendLedger {
 
   /** Exclusive cross-process lock (O_EXCL lock file holding the owner pid; stale if the owner died or >60s old). */
   withLock<T>(fn: () => T): T {
-    mkdirSync(dirname(this.path), { recursive: true });
+    if (!this.mustExist) mkdirSync(dirname(this.path), { recursive: true });
+    else if (!existsSync(dirname(this.path))) throw new LedgerMissingError(`refusing: spend ledger directory ${dirname(this.path)} is missing; nothing written`);
     const deadline = Date.now() + this.lockTimeoutMs;
     for (;;) {
       try {
@@ -65,14 +151,48 @@ export class SpendLedger {
         sleepSync(5 + Math.floor(Math.random() * 10));
       }
     }
-    try { return fn(); } finally { try { unlinkSync(this.lockPath); } catch { /* already gone */ } }
+    try {
+      if (this.fd !== undefined) return fn(); // re-entrant
+      this.fd = this.open(FS.O_RDWR | FS.O_APPEND | (this.mustExist ? 0 : FS.O_CREAT));
+      try {
+        // the path must still name the inode we hold (no swap between open and use)
+        const a = fstatSync(this.fd), b = lstatSync(this.path);
+        if (a.ino !== b.ino || a.dev !== b.dev) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} changed while opening; nothing written`);
+        return fn();
+      } finally { closeSync(this.fd); this.fd = undefined; }
+    } finally { try { unlinkSync(this.lockPath); } catch { /* already gone */ } }
+  }
+
+  /** O_NOFOLLOW open + fstat regular-file check; ENOENT → LedgerMissingError (mustExist) */
+  private open(flags: number): number {
+    let fd: number;
+    try { fd = openSync(this.path, flags | FS.O_NOFOLLOW, 0o600); } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") throw new LedgerMissingError(`refusing: spend ledger ${this.path} is missing${this.mustExist ? " (it is never re-created mid-run)" : ""}; nothing written`);
+      if (code === "ELOOP" || code === "EMLINK") throw new LedgerCorruptError(`refusing: spend ledger ${this.path} is a symlink (not allowed)`);
+      if (code === "EISDIR") throw new LedgerCorruptError(`refusing: spend ledger ${this.path} is a directory, not a file`);
+      throw new LedgerCorruptError(`refusing: spend ledger ${this.path} cannot be opened (${code ?? "error"})`);
+    }
+    const st = fstatSync(fd);
+    if (!st.isFile()) { closeSync(fd); throw new LedgerCorruptError(`refusing: spend ledger ${this.path} ${st.isDirectory() ? "is a directory, not a file" : "is not a regular file"}`); }
+    try { this.verifyPinned(fd); } catch (e) { closeSync(fd); throw e; }
+    return fd;
+  }
+  private readText(): string {
+    if (this.fd !== undefined) return readAll(this.fd);
+    let fd: number;
+    try { fd = this.open(FS.O_RDONLY); } catch (e) { if (e instanceof LedgerMissingError && !this.mustExist) return ""; throw e; }
+    try { return readAll(fd); } finally { closeSync(fd); }
   }
 
   /** stale-lock removals are logged to <ledger>.lock.log and stderr (Shelton verify #1) */
   get lockLogPath(): string { return `${this.path}.lock.log`; }
   private logLockEvent(e: Record<string, unknown>): void {
     const line = JSON.stringify({ ts: new Date().toISOString(), ...e });
-    try { appendFileSync(this.lockLogPath, line + "\n"); } catch { /* best effort */ }
+    try { // r4 I2: never follow a symlink, only append to a regular file
+      const fd = openSync(this.lockLogPath, FS.O_WRONLY | FS.O_APPEND | FS.O_CREAT | FS.O_NOFOLLOW, 0o600);
+      try { if (fstatSync(fd).isFile()) writeSync(fd, line + "\n"); } finally { closeSync(fd); }
+    } catch { /* best effort */ }
     process.stderr.write(`spend-ledger: ${line}\n`);
   }
 
@@ -82,8 +202,8 @@ export class SpendLedger {
   }
 
   entries(): SpendEntry[] {
-    if (!existsSync(this.path)) return [];
-    return readFileSync(this.path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as SpendEntry);
+    // every line is validated (Shelton v2 M2/L1/I5); symlink / directory / non-regular ledgers fail closed (O_NOFOLLOW + fstat)
+    return this.readText().split("\n").map((l, i) => [l, i + 1] as const).filter(([l]) => l.trim() !== "").map(([l, no]) => validateEntry(l, no, this.path));
   }
 
   /** Effective charges: settled reservations at actual cost, open reservations at worst case, legacy entries as-is. */
@@ -117,14 +237,16 @@ export class SpendLedger {
 
   /** Atomic check + reserve. Throws (and writes nothing) if the worst case would cross the daily or 90-day cap. */
   reserve(r: ReserveRequest): string {
+    if (!(r.fx >= FX_MIN && r.fx <= FX_MAX)) throw new InvalidCapError(`invalid fx: ${String(r.fx)} (booking rate must be ${FX_MIN}–${FX_MAX})`);
+    assertFinitePositive({ worstUsd: r.worstUsd, fx: r.fx, dailyCapUsd: r.dailyCapUsd, totalCapTwd: r.totalCapTwd, ...(r.roundCapUsd !== undefined ? { roundCapUsd: r.roundCapUsd } : {}) });
     return this.withLock(() => {
-      const today = this.llmUsdToday(r.fx);
+      const today = assertFiniteSum("today's LLM spend (US$)", this.llmUsdToday(r.fx), this.path);
       if (today + r.worstUsd > r.dailyCapUsd) throw new DailyLlmCapExceeded(`daily LLM cap US$${r.dailyCapUsd} (Asia/Taipei day) would be exceeded (spent+reserved today US$${today.toFixed(4)}, next call worst case US$${r.worstUsd.toFixed(4)}); stopping, no retries`);
       if (r.roundId && r.roundCapUsd !== undefined) {
-        const rs = this.roundUsd(r.roundId);
+        const rs = assertFiniteSum("round spend (US$)", this.roundUsd(r.roundId), this.path);
         if (rs + r.worstUsd > r.roundCapUsd) throw new RoundCapExceededShared(`round cap US$${r.roundCapUsd} would be exceeded for round ${r.roundId} (all processes: spent+reserved US$${rs.toFixed(4)}, next call worst case US$${r.worstUsd.toFixed(4)})`);
       }
-      const t90 = this.total90d();
+      const t90 = assertFiniteSum("90-day spend (NT$)", this.total90d(), this.path);
       if (t90 + r.worstUsd * r.fx > r.totalCapTwd) throw new BudgetCapError(`90-day cap NT$${r.totalCapTwd} would be exceeded (spent+reserved NT$${t90.toFixed(2)}, next call worst case NT$${(r.worstUsd * r.fx).toFixed(2)})`);
       if (this.testDelayMs) sleepSync(this.testDelayMs);
       const id = `res_${randomUUID()}`;
@@ -140,7 +262,14 @@ export class SpendLedger {
 
   append(e: Omit<SpendEntry, "ts">): void { this.withLock(() => this.write(e)); }
 
+  /** only inside withLock: appends through the locked fd; separates from a last line lacking "\n" (byte-exact imports) */
   private write(e: Omit<SpendEntry, "ts">): void {
-    appendFileSync(this.path, JSON.stringify(redactDeep({ ts: this.now().toISOString(), ...e })) + "\n");
+    if (this.fd === undefined) throw new Error("internal: SpendLedger.write outside the lock");
+    const size = fstatSync(this.fd).size;
+    let sep = "";
+    if (size > 0) { const b = Buffer.alloc(1); readSync(this.fd, b, 0, 1, size - 1); if (b[0] !== 0x0a) sep = "\n"; }
+    writeSync(this.fd, sep + JSON.stringify(redactDeep({ ts: this.now().toISOString(), ...e })) + "\n");
+    if (this.pinned) this.pinned.minSize = fstatSync(this.fd).size;
   }
+
 }
