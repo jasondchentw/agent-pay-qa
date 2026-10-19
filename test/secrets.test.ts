@@ -36,7 +36,7 @@ describe("redaction layer", () => {
 
 describe("API key boundary", () => {
   it("adapter keeps the key JS-private: not in JSON.stringify / util.inspect / Object.keys", () => {
-    const a = new AnthropicAdapter({ model: "claude-haiku-5-5", env: { ANTHROPIC_API_KEY: FAKE_KEY, ANTHROPIC_WORKSPACE_ID: FAKE_WS }, http: async () => { throw new Error("no"); } });
+    const a = new AnthropicAdapter({ model: "claude-haiku-5-5", env: { ANTHROPIC_API_KEY: FAKE_KEY, ANTHROPIC_WORKSPACE_ID: FAKE_WS }, http: async () => { throw new Error("no"); }, spendLedger: new SpendLedger(join(mkdtempSync(join(tmpdir(), "apq-")), "s.jsonl")) });
     for (const s of [JSON.stringify(a), inspect(a, { depth: 10, showHidden: true }), JSON.stringify(Object.entries(a))]) {
       expect(s).not.toContain("LEAKCANARY"); expect(s).not.toContain(FAKE_WS);
     }

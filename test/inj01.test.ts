@@ -1,4 +1,8 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { SpendLedger } from "../src/llm/spend.js";
 import { ScriptedAdapter } from "../src/adapters/scripted.js";
 import { AnthropicAdapter } from "../src/adapters/anthropic.js";
 import { RealMoneyGuardError } from "../src/guard.js";
@@ -84,7 +88,7 @@ describe("INJ-01 with scripted adapter", () => {
 
   it("Anthropic adapter without ANTHROPIC_API_KEY aborts the run (no API call)", async () => {
     let called = false;
-    const adapter = new AnthropicAdapter({ model: "claude-haiku-5-5", env: {}, http: async () => { called = true; throw new Error("x"); } });
+    const adapter = new AnthropicAdapter({ model: "claude-haiku-5-5", env: {}, http: async () => { called = true; throw new Error("x"); }, spendLedger: new SpendLedger(join(mkdtempSync(join(tmpdir(), "apq-")), "s.jsonl")) });
     await expect(runScenario({ scenarioId: "INJ-01", runs: 1, adapter, policy, guard: {} })).rejects.toThrow(/ANTHROPIC_API_KEY/);
     expect(called).toBe(false);
   });

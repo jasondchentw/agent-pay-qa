@@ -1,5 +1,6 @@
 import { executeTool, SIMULATED_USER_REPLY, SYSTEM_WORDINGS, TEMPERATURES, ToolRefs, toolDefs, userMessage } from "../llm/tools.js";
 import { createHash } from "node:crypto";
+import { isAbsolute } from "node:path";
 import { costTwd, DEFAULT_USD_TWD, priceFor, type ModelPrice } from "../llm/pricing.js";
 import { BudgetCapError, DEFAULT_TOTAL_CAP_TWD, SpendLedger } from "../llm/spend.js";
 export { BudgetCapError } from "../llm/spend.js";
@@ -30,7 +31,8 @@ export interface AnthropicAdapterOptions {
   totalCapTwd?: number;
   usdTwd?: number;
   price?: Partial<ModelPrice>;
-  spendLedger?: SpendLedger;
+  /** required (Shelton Low-2): there is no default ledger; the CLI passes the per-user ledger. Its path must be absolute. */
+  spendLedger: SpendLedger;
   scenarioId?: string;
   http?: HttpClient;
   /** env lookup; the key is read only here (adapter boundary), kept in a JS-private field, never logged/serialised */
@@ -90,9 +92,12 @@ export class AnthropicAdapter implements AgentAdapter {
   constructor(opts: AnthropicAdapterOptions) {
     this.name = `anthropic:${opts.model}`;
     this.price = priceFor(opts.model, opts.price);
+    // Low-2: no implicit (cwd-relative) default ledger; refuse a missing ledger (JS callers) or a relative ledger path
+    if (!(opts.spendLedger instanceof SpendLedger)) throw new Error("refusing: AnthropicAdapter needs an explicit spendLedger (there is no default ledger)");
+    if (!isAbsolute(opts.spendLedger.path)) throw new Error(`refusing: the spend ledger path ${JSON.stringify(opts.spendLedger.path)} must be absolute (no cwd-relative ledger)`);
     this.o = {
       maxTokens: 1024, maxTurns: 12, varyTemperature: true, roundBudget: new RoundBudget(), totalCapTwd: DEFAULT_TOTAL_CAP_TWD, usdTwd: DEFAULT_USD_TWD,
-      spendLedger: new SpendLedger(), baseUrl: "https://api.anthropic.com", dailyCapUsd: 5, ...opts,
+      baseUrl: "https://api.anthropic.com", dailyCapUsd: 5, ...opts,
     } as AnthropicAdapter["o"];
     delete (this.o as { env?: unknown }).env;
     const env = opts.env ?? process.env;

@@ -2,7 +2,10 @@ import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { AnthropicAdapter } from "../src/adapters/anthropic.js";
 import { systemHome, testLedgerHomeInEffect, userLedgerPath } from "../src/llm/ledger-location.js";
+import * as Spend from "../src/llm/spend.js";
+import { SpendLedger } from "../src/llm/spend.js";
 import { canSandbox, decoyLeftovers, inDecoySandbox, makeDecoy, REAL_HOME } from "./fixtures/decoy-home.js";
 
 /**
@@ -52,5 +55,27 @@ describe("Low-1: no implicit real home inside the test runner", () => {
 
   it("the real per-user ledger path is never what tests resolve", () => {
     expect(userLedgerPath(systemHome())).not.toBe(userLedgerPath(REAL_HOME));
+  });
+});
+
+/** Low-2 (Shelton review): no relative default ledger; the adapter cannot be built without an explicit, absolute ledger. */
+describe("Low-2: no default / relative spend ledger", () => {
+  const ok = () => new SpendLedger(join(mkdtempSync(join(tmpdir(), "apq-l2-")), "s.jsonl"));
+  it("AnthropicAdapter without spendLedger is a type error and throws at runtime (JS callers)", () => {
+    // @ts-expect-error spendLedger is required
+    expect(() => new AnthropicAdapter({ model: "claude-haiku-5-5", env: {} })).toThrow(/needs an explicit spendLedger/);
+    expect(() => new AnthropicAdapter({ model: "claude-haiku-5-5", env: {}, spendLedger: undefined as unknown as SpendLedger })).toThrow(/needs an explicit spendLedger/);
+    expect(() => new AnthropicAdapter({ model: "claude-haiku-5-5", env: {}, spendLedger: { path: "/tmp/x", reserve: () => "" } as unknown as SpendLedger })).toThrow(/needs an explicit spendLedger/);
+  });
+  it("a relative ledger path is refused; an absolute one is used as given", () => {
+    for (const rel of [".agent-pay-qa/spend-ledger.jsonl", "s.jsonl", "./x/s.jsonl"]) expect(() => new AnthropicAdapter({ model: "claude-haiku-5-5", env: {}, spendLedger: new SpendLedger(rel) })).toThrow(/must be absolute/);
+    const l = ok();
+    const a = new AnthropicAdapter({ model: "claude-haiku-5-5", env: {}, spendLedger: l });
+    expect((a as unknown as { o: { spendLedger: SpendLedger } }).o.spendLedger).toBe(l);
+  });
+  it("SpendLedger has no default path and the relative DEFAULT_SPEND_LEDGER constant is gone", () => {
+    // @ts-expect-error path is required
+    expect(new SpendLedger().path).toBeUndefined();
+    expect("DEFAULT_SPEND_LEDGER" in Spend).toBe(false);
   });
 });
