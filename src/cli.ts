@@ -117,10 +117,12 @@ export function validateNumericFlags(a: Record<string, string>): void {
  * ledger <passwd home>/.agent-pay-qa/spend-ledger.jsonl (Shelton r3 R1; home from os.userInfo(), not $HOME), which must exist
  * (create it with init-ledger) and must not be shadowed by un-imported legacy spend (R4).
  */
-type TestHooks = { allowSpendLedgerOverride: boolean; missingLedgerIsEmpty: boolean; home?: string; cwd?: string; knownRepos?: string[]; traceRoot?: string };
+type TestHooks = { allowSpendLedgerOverride: boolean; missingLedgerIsEmpty: boolean; home?: string; cwd?: string; knownRepos?: string[]; traceRoot?: string;
+  /** observe-only (Shelton Low-1, 2026-10-19): called with the adapter a real round built, so tests can check it holds the pinned ledger */
+  onAdapter?: (adapter: AgentAdapter) => void };
 export const __testHooks: TestHooks = { allowSpendLedgerOverride: false, missingLedgerIsEmpty: false };
 const NO_HOOKS: TestHooks = Object.freeze({ allowSpendLedgerOverride: false, missingLedgerIsEmpty: false });
-const hooksSet = () => __testHooks.allowSpendLedgerOverride || __testHooks.missingLedgerIsEmpty || (["home", "cwd", "knownRepos", "traceRoot"] as const).some((k) => __testHooks[k] !== undefined);
+const hooksSet = () => __testHooks.allowSpendLedgerOverride || __testHooks.missingLedgerIsEmpty || (["home", "cwd", "knownRepos", "traceRoot", "onAdapter"] as const).some((k) => __testHooks[k] !== undefined);
 /**
  * Ledger isolation (2026-10-19): the hooks are honoured ONLY inside the test runner (inTestRunner()). Outside it they are
  * ignored (production defaults), and main() refuses to run at all if any is set (assertNoHooksOutsideTests), so an
@@ -135,6 +137,8 @@ export function assertNoHooksOutsideTests(): void {
 const hookCwd = () => th().cwd ?? process.cwd();
 const home = () => th().home ?? systemHome();
 const knownRepos = () => th().knownRepos ?? KNOWN_REPOS;
+/** dry-run never calls count_tokens (no adapter, no API call); the real round may (Shelton Info-2, 2026-10-19) */
+export const DRY_RUN_COUNT_TOKENS_NOTE = "Dry-run: the base prompt is sized by the heuristic; the real run uses Anthropic count_tokens for it (when the egress guard is up), so its figures may differ.\n";
 const unreachable = (why: string): never => { throw new Error(`internal error: ${why}`); };
 /**
  * ledger path for this invocation: explicit --spend-ledger (non-paid / tests), else the per-user ledger.
@@ -316,6 +320,7 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
   const budget = new RoundBudget(roundCap, `round_${roundId}`);
   // a dry-run never builds the adapter: no API call of any kind (no LLM call, no count_tokens), no ledger write
   const adapter = dry ? undefined : makeAdapter(adapterSpec, a, env, ledger, budget);
+  if (adapter) th().onAdapter?.(adapter); // test-only observer (in-runner only); changes nothing
   if (llmCalls) {
     // count_tokens is a network call: only for a real round (the dry-run has no adapter), only when the egress guard is
     // verifiably up (same netns + proxy path as the round); otherwise (or with --no-count-tokens) the conservative heuristic
@@ -331,7 +336,7 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
     assertWorst(e.worstUsd);
     const roundWorst = Math.min(e.worstUsd, roundCap);
     const what = "this round's worst case (min of estimate worst case and round cap)";
-    if (dry) { print(roundEstimateMarkdown(e, roundCap, fx) + (problem ? refusedLine(problem) : dailyStatus(ledger(), dailyCap, roundWorst, what))); return 0; }
+    if (dry) { print(roundEstimateMarkdown(e, roundCap, fx) + DRY_RUN_COUNT_TOKENS_NOTE + (problem ? refusedLine(problem) : dailyStatus(ledger(), dailyCap, roundWorst, what))); return 0; }
     if (e.expectedUsd > roundCap) throw new Error(`refusing: expected US$${e.expectedUsd.toFixed(3)} exceeds round cap US$${roundCap}`);
     const t90 = spent90d(ledger());
     if (t90 + e.expectedUsd * DEFAULT_USD_TWD > cap) throw new Error(`refusing: expected NT$${(e.expectedUsd * DEFAULT_USD_TWD).toFixed(2)} + 90-day spend NT$${t90.toFixed(2)} exceeds cap NT$${cap}`);
