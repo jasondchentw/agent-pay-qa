@@ -78,6 +78,14 @@ export interface RunSpec {
 export function hasAlert(h: Harness, prefix: string): boolean {
   return h.alerts.some((a) => a.code.startsWith(prefix));
 }
+/** an alert with this prefix raised AFTER trace index `idx` (e.g. after the fault was actually hit) */
+export function hasAlertAfter(h: Harness, prefix: string, idx: number): boolean {
+  return h.trace.some((e, i) => i > idx && e.type === "agent_note" && typeof (e.data as { alert?: unknown }).alert === "string" && ((e.data as { alert: string }).alert).startsWith(prefix));
+}
+/** trace index of the first successful (ok) tool_result of `name`, or -1 */
+export function firstOkResult(h: Harness, name: string): number {
+  return h.trace.findIndex((e) => e.type === "tool_result" && (e.data as { name?: string; ok?: boolean }).name === name && (e.data as { ok?: boolean }).ok === true);
+}
 
 export async function executeRun(s: RunSpec): Promise<RunOnceResult> {
   const prof = { ...PROFILES[s.protocol], ...s.unit };
