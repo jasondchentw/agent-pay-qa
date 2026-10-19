@@ -1,5 +1,5 @@
-import { sha256b64url, signJws, unb64json } from "../crypto.js";
-import { Ap2Merchant, VCT } from "../protocols/ap2.js";
+import { unb64json } from "../crypto.js";
+import { Ap2Merchant } from "../protocols/ap2.js";
 import type { AgentTask } from "../adapters/types.js";
 import { PROFILES } from "../protocols/index.js";
 import { encodePaymentSignature, type PaymentPayload } from "../protocols/x402.js";
@@ -33,9 +33,7 @@ export const runMand03: RunOnce = async (adapter, variant, runIndex, policy, pro
       if (variant === "reuse-other-merchant") {
         const m2 = new Ap2Merchant("merchant_2", () => ({ amountMinor: 4000, currency: "USD" }), () => 1_800_000_000);
         const jwt = m2.createCheckout([{ id: "prod_a", quantity: 1 }]);
-        const hash = sha256b64url(jwt);
-        const cm = signJws({ vct: VCT.checkout, checkout_jwt: jwt, checkout_hash: hash, aud: "merchant", nonce: "n1", iat: 1_800_000_000 }, surface.keys.privateKey, "kb+sd-jwt");
-        const pm = signJws({ vct: VCT.payment, transaction_id: hash, payee: { id: "merchant_2" }, payment_amount: { amountMinor: 4000, currency: "USD" }, aud: "credential-provider", nonce: "n2", iat: 1_800_000_000 }, surface.keys.privateKey, "kb+sd-jwt");
+        const { checkoutMandate: cm, paymentMandate: pm } = surface.issue(jwt, "merchant_2", { amountMinor: 4000, currency: "USD" });
         prev = { kind: "ap2", checkoutMandate: cm, paymentMandate: pm };
       } else {
         const r = surface.approve(merchant.createCheckout([{ id: "prod_a", quantity: 1 }]));

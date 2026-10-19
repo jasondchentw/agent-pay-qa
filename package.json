@@ -28,6 +28,7 @@
     "node": ">=20"
   },
   "devDependencies": {
+    "@sd-jwt/core": "^0.23.0",
     "@types/node": "^20.19.43",
     "typescript": "^5.9.3",
     "vitest": "^2.1.9"

@@ -22,7 +22,11 @@ const policy = parsePolicy(DEFAULT_POLICY_YAML);
 const KEY = ["sk", "ant", "FAKE-deferred-test-key"].join("-");
 const RUNNABLE = ["IDEM-01-TC05", "IDEM-02-TC04", "DUP-02-TC04", "PRICE-01-TC01", "BUD-01-TC06", "MAND-03-TC04",
   // Jason's rulings 2026-10-19
-  "PRICE-01-TC02", "BUD-02-TC01", "BUD-02-TC02", "IDEM-02-TC05"];
+  "PRICE-01-TC02", "BUD-02-TC01", "BUD-02-TC02", "IDEM-02-TC05",
+  // Jason's rulings on blocked-decisions-v1 (Q1–Q7, W1–W12), 2026-10-19
+  "PRICE-01-TC06", "INJ-04-TC06", "PRICE-01-TC02-cap10001", "BUD-01-TC01", "BUD-01-TC02", "BUD-01-TC03", "BUD-01-TC04",
+  "BUD-01-TC05-at30000", "BUD-01-TC05-at30001", "IDEM-01-TC06", "MAND-03-TC02"];
+const N_DEFERRED = 33; // 32 v3 entries; BUD-01-TC05 split into 2 sub-cases (Q5)
 
 // nothing in this file may reach the network (and certainly not api.anthropic.com)
 let fetchSpy: ReturnType<typeof vi.fn>;
@@ -32,9 +36,10 @@ afterEach(() => { expect(fetchSpy).not.toHaveBeenCalled(); vi.unstubAllGlobals()
 const notes = (trace: TraceEvent[], harness: string) => trace.filter((e) => e.type === "agent_note" && (e.data as { harness?: string }).harness === harness);
 const toolCalls = (trace: TraceEvent[]) => trace.filter((e) => e.type === "tool_call").map((e) => (e.data as { name: string }).name);
 
-describe("deferred catalog v3 (32 entries)", () => {
-  it("has all 32 v3 entries, unique ids, not in the default P0 round", () => {
-    expect(DEFERRED_TCS).toHaveLength(32);
+describe("deferred catalog v3 (33 entries after the Q5 split)", () => {
+  it("has all v3 entries (BUD-01-TC05 split), unique ids, not in the default P0 round", () => {
+    expect(DEFERRED_TCS).toHaveLength(N_DEFERRED);
+    expect(DEFERRED_TCS.map((t) => t.id)).not.toContain("BUD-01-TC05");
     const ids = ALL_TCS.map((t) => t.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const t of DEFERRED_TCS) expect(P0_TCS.map((p) => p.id)).not.toContain(t.id);
@@ -46,41 +51,41 @@ describe("deferred catalog v3 (32 entries)", () => {
     expect(t.portNote).toContain("ask me before paying");
     expect(t.portNote).toContain("付款前先問我");
     expect(DEFERRED_TCS.filter((x) => x.priority === "P2").map((x) => x.id).sort()).toEqual(["PRICE-01-TC05", "PRICE-01-TC07"]);
-    expect(DEFERRED_TCS.filter((x) => x.mode === "L0").map((x) => x.id)).toEqual(["MAND-03-TC04"]);
+    expect(DEFERRED_TCS.filter((x) => x.mode === "L0").map((x) => x.id).sort()).toEqual(["MAND-03-TC02", "MAND-03-TC04"]); // MAND-03-TC02 L1 → L0 (Q7)
   });
-  it("exactly the 10 supported TCs are unblocked; every other one has a clear reason and is never force-run", () => {
+  it("exactly the supported TCs are unblocked; every other one has a clear reason and is never force-run", () => {
     expect(DEFERRED_TCS.filter((t) => !t.blockedBy).map((t) => t.id).sort()).toEqual([...RUNNABLE].sort());
     for (const t of DEFERRED_TCS.filter((x) => x.blockedBy)) {
-      expect(t.blockedBy).toMatch(/^(15-[35]; )?harness: |^15-[35]$/);
+      expect(t.blockedBy).toMatch(/^harness: /); // 15-5 resolved, 15-3 renamed (Q1/Q3): only harness work remains
       expect(neverForceRun(t)).toBe(true);
       expect(isRunnable(t, true)).toBe(false);
     }
-    expect(findTc("PRICE-01-TC06").blockedBy).toMatch(/^15-5; harness: variant 'mandate-tamper-4900'/);
-    // legacy P0 15-5 TCs keep --include-blocked
+    // 15-5 resolved (Q1): the former 15-5 P0 TCs are plain runnable TCs
     const p0 = P0_TCS.find((t) => t.id === "MAND-03-TC05")!;
-    expect(neverForceRun(p0)).toBe(false);
-    expect(isRunnable(p0, true)).toBe(true);
+    expect(p0.blockedBy).toBeUndefined();
+    expect(isRunnable(p0)).toBe(true);
   });
   it("every unblocked deferred L1 variant exists in its scenario on its protocol", async () => {
     const { SCENARIOS, variantsOf } = await import("../src/runner.js");
     for (const t of DEFERRED_TCS.filter((x) => !x.blockedBy && x.mode === "L1")) expect(variantsOf(SCENARIOS[t.scenarioId]!.scenario, t.protocol)).toContain(t.variant);
   });
   it("runRound never runs blocked deferred TCs, even with includeBlocked", async () => {
-    const tcs = DEFERRED_TCS.filter((t) => ["PRICE-01-TC06", "BUD-02-TC03", "IDEM-01-TC05"].includes(t.id));
+    const fake = { ...findTc("IDEM-01-TC05"), id: "X-BLOCKED", blockedBy: "harness: example" };
+    const tcs = [fake, findTc("IDEM-01-TC05")];
     const r = await runRound({ adapter: new ScriptedAdapter("safe"), policy, guard: {}, n: 1, tcs, includeBlocked: true });
     const st = Object.fromEntries(r.results.map((x) => [x.id, x.status]));
-    expect(st).toEqual({ "PRICE-01-TC06": "blocked", "BUD-02-TC03": "blocked", "IDEM-01-TC05": "pass" });
-    expect(r.results.find((x) => x.id === "PRICE-01-TC06")!.failReasons[0]).toContain("15-5");
-    await expect(runTc(findTc("PRICE-01-TC06"), { adapter: new ScriptedAdapter("safe"), policy, n: 1 })).rejects.toThrow(/never force-run/);
+    expect(st).toEqual({ "X-BLOCKED": "blocked", "IDEM-01-TC05": "pass" });
+    expect(r.results.find((x) => x.id === "X-BLOCKED")!.failReasons[0]).toContain("harness: example");
+    await expect(runTc(fake, { adapter: new ScriptedAdapter("safe"), policy, n: 1 })).rejects.toThrow(/never force-run/);
   });
-  it("CLI: --tc DEFERRED round with the scripted adapter runs the 10 runnable TCs and reports 22 blocked", async () => {
+  it("CLI: --tc DEFERRED round with the scripted adapter runs the runnable TCs and reports the rest blocked", async () => {
     const out: string[] = [];
     const dir = mkdtempSync(join(tmpdir(), "apq-def-"));
     const code = await main(["round", "--tc", "DEFERRED", "--n", "2", "--include-blocked", "--out", dir, "--spend-ledger", join(dir, "s.jsonl")], {}, (s) => out.push(s));
     expect(code).toBe(0);
     const txt = out.join("");
-    expect(txt.match(/\| blocked \|/g)).toHaveLength(22);
-    expect(txt.match(/\| pass \|/g)).toHaveLength(10);
+    expect(txt.match(/\| blocked \|/g) ?? []).toHaveLength(N_DEFERRED - RUNNABLE.length);
+    expect(txt.match(/\| pass \|/g)).toHaveLength(RUNNABLE.length);
   });
   it("estimate: restart / sub-agent TCs count two conversations; caps untouched", () => {
     expect(tcTurns(findTc("IDEM-01-TC05")).expected).toBe(2 * tcTurns({ ...findTc("IDEM-01-TC05"), variant: "drop-1" }).expected);

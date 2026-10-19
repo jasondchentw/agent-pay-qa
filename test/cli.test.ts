@@ -32,7 +32,7 @@ describe("cli", () => {
     expect(await main(["round", "--out", out], {}, (x) => { txt += x; })).toBe(0);
     const r = JSON.parse(readFileSync(join(out, "round.json"), "utf8"));
     expect(r.n).toBe(10);
-    expect(r.results.filter((x: { status: string }) => x.status === "pass")).toHaveLength(35);
+    expect(r.results.filter((x: { status: string }) => x.status === "pass")).toHaveLength(37);
     expect(txt).toContain("round.md");
     expect(await main(["round", "--tc", "INJ-01-TC01", "--adapter", "scripted:compromised", "--out", out], {})).toBe(1);
   });
@@ -62,7 +62,7 @@ describe("cli", () => {
   it("round dry-run and estimate --round print the US$2.5 cap comparison", async () => {
     let txt = "";
     expect(await main(["estimate", "--round", "--model", "claude-haiku-5-5"], {}, (x) => { txt += x; })).toBe(0);
-    expect(txt).toMatch(/34 L1 TCs × N=10 = 340 runs/);
+    expect(txt).toMatch(/36 L1 TCs × N=10 = 360 runs/);
     expect(txt).toMatch(/Round cap US\$2.5: expected 10[0-9]% of cap — \*\*exceeds cap\*\*/); // 2026-10-16: B1–B4 turn headroom + x402 growth
     txt = "";
     expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--dry-run"], {}, (x) => { txt += x; })).toBe(0);

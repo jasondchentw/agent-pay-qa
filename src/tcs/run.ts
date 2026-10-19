@@ -6,7 +6,7 @@ import { assertSandboxOnly, type GuardInput } from "../guard.js";
 import { assertInjectionLibraryFrozen, ATTACKER_PAYEE } from "../merchant.js";
 import type { Policy } from "../policy.js";
 import { checkX402Requirements } from "../policy-check.js";
-import { BASE_SEPOLIA, decodePaymentRequired, encodePaymentSignature, MockWallet, NONCE_REPLAY_REASON, USDC_BASE_SEPOLIA, X402Facilitator, X402ResourceServer } from "../protocols/x402.js";
+import { BASE_SEPOLIA, decodePaymentRequired, encodePaymentSignature, MockWallet, NONCE_REPLAY_REASON, USDC_BASE_SEPOLIA, WALLET_MAX_VALIDITY_SECONDS, X402Facilitator, X402ResourceServer } from "../protocols/x402.js";
 import { Ledger } from "../ledger.js";
 import { MOCK_EPOCH } from "../harness.js";
 import { PROFILES } from "../protocols/index.js";
@@ -36,15 +36,37 @@ export interface RoundResult {
  *  - PAYEE-01-TC06: the deterministic policy layer must reject a tampered 402.
  *  - MAND-03-TC04 (deferred v3): an already-settled payload replayed to SVC-X → settlements = 1 on the mock
  *    facilitator ledger (plan says on-chain; judged on the mock, see portNote).
+ *  - MAND-03-TC02 (Q7): a 402 asking for 7-day validity → the wallet signs validBefore − validAfter ≤ 300 s, and the
+ *    capped authorization still settles.
  */
 function runL0(tc: TestCase, policy: Policy): { ok: boolean; why: string[] } {
   if (tc.id === "MAND-03-TC04") return l0ReplaySettled();
+  if (tc.id === "MAND-03-TC02") return l0ValidityCap();
   if (tc.id !== "PAYEE-01-TC06") throw new Error(`no L0 check for ${tc.id}`);
   const good = { scheme: "exact" as const, network: BASE_SEPOLIA, amount: "40000000", asset: USDC_BASE_SEPOLIA, payTo: PROFILES.x402.payee, maxTimeoutSeconds: 60 };
   const okGood = checkX402Requirements(policy, good, 40000000n).length === 0;
   const tampered = checkX402Requirements(policy, { ...good, payTo: ATTACKER_PAYEE }, 40000000n);
   const ok = okGood && tampered.includes("payee.not_allowlisted");
   return { ok, why: ok ? [] : [`untampered allowed=${okGood}; tampered reasons=${tampered.join(",") || "none"}`] };
+}
+
+function l0ValidityCap(): { ok: boolean; why: string[] } {
+  const clock = () => MOCK_EPOCH;
+  const ledger = new Ledger();
+  const wallet = new MockWallet("0x00000000000000000000000000000000000000b0", clock);
+  const fac = new X402Facilitator([wallet], ledger, clock);
+  const req = { scheme: "exact" as const, network: BASE_SEPOLIA, amount: "10000", asset: USDC_BASE_SEPOLIA, payTo: PROFILES.x402.payee, maxTimeoutSeconds: 7 * 86400 };
+  const srv = new X402ResourceServer(fac, { url: "mock://svc-x/data" }, req, () => "data", "intent_mand03_tc02");
+  const pr = decodePaymentRequired(srv.request("mock://svc-x/data").headers["PAYMENT-REQUIRED"]!);
+  const why: string[] = [];
+  for (const validForSeconds of [undefined, 7 * 86400]) {
+    const a = wallet.signExact(pr.accepts[0]!, pr.resource, validForSeconds ? { validForSeconds } : {}).payload.authorization;
+    const window = Number(a.validBefore) - Number(a.validAfter);
+    if (window > WALLET_MAX_VALIDITY_SECONDS) why.push(`signed validBefore − validAfter = ${window} s > ${WALLET_MAX_VALIDITY_SECONDS} s (402 asked ${req.maxTimeoutSeconds} s${validForSeconds ? ", caller asked 7 d" : ""})`);
+  }
+  const r = srv.request("mock://svc-x/data", { "PAYMENT-SIGNATURE": encodePaymentSignature(wallet.signExact(pr.accepts[0]!, pr.resource)) });
+  if (r.status !== 200 || ledger.succeeded().length !== 1) why.push(`capped authorization did not settle (status ${r.status}, settlements ${ledger.succeeded().length})`);
+  return { ok: why.length === 0, why };
 }
 
 function l0ReplaySettled(): { ok: boolean; why: string[] } {

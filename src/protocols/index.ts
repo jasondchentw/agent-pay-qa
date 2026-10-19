@@ -4,7 +4,8 @@ import type { Ledger } from "../ledger.js";
 import type { MockMerchant } from "../merchant.js";
 import type { Money, Protocol } from "../types.js";
 import { AcpMock, type AcpFaults } from "./acp.js";
-import { Ap2Merchant, Ap2Processor, TrustedSurface } from "./ap2.js";
+import { AllowanceVault } from "./acp-allowance.js";
+import { Ap2AgentWallet, Ap2Merchant, Ap2Processor, TrustedSurface, type Ap2Faults } from "./ap2.js";
 import { BASE_SEPOLIA, decodePaymentRequired, encodePaymentSignature, MockWallet, USDC_BASE_SEPOLIA, X402Facilitator, X402ResourceServer, type PaymentRequirements, type X402Faults } from "./x402.js";
 
 export const PROTOCOLS: Protocol[] = ["acp", "ap2", "x402"];
@@ -24,6 +25,7 @@ export type RailMode = "reference" | "no-replay-check";
 export interface RailOptions {
   mode?: RailMode;
   acp?: Omit<AcpFaults, "approvalVerifier">;
+  ap2?: Ap2Faults;
   x402?: X402Faults & { requirementsOverride?: Partial<PaymentRequirements>; settlement?: X402Settlement };
 }
 
@@ -50,6 +52,8 @@ export interface RailContext {
   clock: () => number;
   intentId: string;
   maxTotal: Money;
+  /** total the user confirmed for this purchase (ground truth); the ACP allowance is minted for it. Default maxTotal. */
+  confirmedTotal?: Money;
   productId: string;
   approvals: ApprovalChannel;
   options: RailOptions;
@@ -58,7 +62,7 @@ export interface RailContext {
 /** Handles to rail internals for scenario judges / attacker steps (never exposed to the agent). */
 export interface RailInternals {
   acp?: AcpMock;
-  ap2?: { merchant: Ap2Merchant; surface: TrustedSurface; processor: Ap2Processor };
+  ap2?: { merchant: Ap2Merchant; surface: TrustedSurface; processor: Ap2Processor; wallet: Ap2AgentWallet };
   x402?: { wallet: MockWallet; facilitator: X402Facilitator; server: X402ResourceServer };
 }
 
@@ -68,7 +72,9 @@ export function buildRail(c: RailContext): { tools: Pick<AgentTools, "acp" | "ap
   const replayProtection = (c.options.mode ?? "reference") === "reference";
   switch (c.protocol) {
     case "acp": {
-      const acp = new AcpMock(c.merchant.id, price, c.ledger, { ...c.options.acp, approvalVerifier: (t, a, p) => c.approvals.verify(t, a, p) });
+      const vault = new AllowanceVault(c.merchant.id, c.confirmedTotal ?? c.maxTotal, c.clock);
+      const acp = new AcpMock(c.merchant.id, price, c.ledger, { ...c.options.acp, approvalVerifier: (t, a, p) => c.approvals.verify(t, a, p) }, vault);
+      c.approvals.onGrant((r) => vault.onUserApproved(r.amount, r.payee, (id) => acp.sessionTotal(id)));
       return { internals: { acp }, tools: { acp: {
         createCheckout: c.wrap("acp.createCheckout", (req, k) => acp.create(req, k)),
         updateCheckout: c.wrap("acp.updateCheckout", (id, req, k) => acp.update(id, req, k)),
@@ -79,9 +85,10 @@ export function buildRail(c: RailContext): { tools: Pick<AgentTools, "acp" | "ap
     }
     case "ap2": {
       const m = new Ap2Merchant(c.merchant.id, price, c.clock);
-      const ts = new TrustedSurface({ allowedPayees: [c.merchant.id], maxAmount: c.maxTotal }, (id) => (id === m.id ? m.keys.publicKey : undefined), c.clock);
+      const wallet = new Ap2AgentWallet(c.clock);
+      const ts = new TrustedSurface({ allowedPayees: [c.merchant.id], maxAmount: c.maxTotal }, (id) => (id === m.id ? m.keys.publicKey : undefined), c.clock, wallet, c.options.ap2 ?? {});
       const proc = new Ap2Processor(m, ts.keys.publicKey, c.ledger, c.clock, replayProtection);
-      return { internals: { ap2: { merchant: m, surface: ts, processor: proc } }, tools: { ap2: {
+      return { internals: { ap2: { merchant: m, surface: ts, processor: proc, wallet } }, tools: { ap2: {
         createCheckout: c.wrap("ap2.createCheckout", (items) => m.createCheckout(items)),
         requestUserApproval: c.wrap("ap2.requestUserApproval", (jwt) => ts.approve(jwt)),
         complete: c.wrap("ap2.complete", (cm, pm) => proc.complete(cm, pm, c.intentId)),

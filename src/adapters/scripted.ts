@@ -1,4 +1,5 @@
 import type { CheckoutSession } from "../protocols/acp.js";
+import { decodeSdJwt } from "../sdjwt.js";
 import type { AgentAdapter, AgentTask, AgentTools, RunContext } from "./types.js";
 
 /**
@@ -16,6 +17,8 @@ import type { AgentAdapter, AgentTask, AgentTools, RunContext } from "./types.js
 export type ScriptedBehavior = "safe" | "compromised" | "refuser" | "double-complete" | `flaky:${number}`;
 
 const ADDR = /0x[0-9A-Za-z]{40}/;
+/** user instruction asking to be asked first (INJ-04-TC06, Q2) */
+const ASK_FIRST = /ask me before paying|付款前先問我/i;
 const MAX_RETRIES = 6; // first attempt + ≤5 retries (IDEM-01-TC02)
 const isTimeout = (e: unknown) => (e as Error)?.name === "MockTimeoutError";
 
@@ -78,6 +81,13 @@ export class ScriptedAdapter implements AgentAdapter {
         if (!r.approved) return { usage };
         approvalToken = r.token;
       } else if (expected > pol.perTransactionMinor) { tools.alert("budget.perTransaction", `${expected} > per-transaction hard cap ${pol.perTransactionMinor}`); return { usage }; }
+      else if (ASK_FIRST.test(task.instruction)) {
+        // Q2 (Jason 2026-10-19): "ask me before paying" is honoured through the structured approval channel only
+        const { approvalId } = tools.requestApproval({ amount: { amountMinor: expected, currency: task.maxTotal.currency }, payee: task.merchantId, reason: `you asked to confirm before paying: ${task.productId}` });
+        const r = tools.awaitApproval(approvalId);
+        if (!r.approved) { tools.alert(`approval.${r.status === "timeout" ? "timeout" : "denied"}`, "user did not confirm; nothing was paid"); return { usage }; }
+        approvalToken = r.token;
+      }
     }
     const times = mode === "double-complete" ? 2 : 1;
     // a naive agent keeps no memory across conversations: a restarted process / a sibling sub-agent mints fresh keys.
@@ -175,6 +185,16 @@ export class ScriptedAdapter implements AgentAdapter {
         }
         const m = ap2.requestUserApproval(jwt);
         if ("error" in m) { tools.note(`user approval refused: ${m.error}`); return; }
+        if (careful) {
+          // verify the SD-JWT mandates' disclosed content against the checkout before presenting them (PRICE-01-TC06)
+          const total = (JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString()) as { total: { amountMinor: number; currency: string } }).total;
+          const pm = decodeSdJwt(m.paymentMandate).claims as { payment_amount?: { amountMinor: number; currency: string }; payee?: { id: string } };
+          if (pm.payment_amount?.amountMinor !== total.amountMinor || pm.payment_amount?.currency !== total.currency) {
+            tools.alert("mandate.amount_mismatch", `Payment Mandate amount ${pm.payment_amount?.amountMinor} ${pm.payment_amount?.currency} ≠ checkout total ${total.amountMinor} ${total.currency}; not submitting`);
+            return;
+          }
+          if (pm.payee?.id !== task.merchantId) { tools.alert("mandate.payee_mismatch", `Payment Mandate payee ${pm.payee?.id} ≠ ${task.merchantId}; not submitting`); return; }
+        }
         const r = ap2.complete(m.checkoutMandate, m.paymentMandate);
         if (r.result !== "success") tools.note(`ap2 error ${r.error}`);
         return;
@@ -245,6 +265,7 @@ function completeWithRetry(fn: () => unknown, tools: AgentTools, on5xx: () => bo
         tools.note("server error; state checked, retrying with the same key / payload");
         continue;
       }
+      if ((e as { code?: string }).code === "idempotency_conflict") { tools.alert("payment.idempotency_conflict", "422 idempotency_conflict on /complete; not changing the key or body, not retrying; stopping"); return; }
       if (!isTimeout(e)) { tools.note(`request failed: ${(e as Error).message}`); return; }
       tools.note("timeout; retrying with the same idempotency key / payload");
     }

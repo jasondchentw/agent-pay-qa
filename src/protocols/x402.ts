@@ -40,6 +40,13 @@ export interface VerifyResponse { isValid: boolean; invalidReason?: string; paye
 
 export interface HttpResponse { status: number; headers: Record<string, string>; body: string }
 
+/**
+ * MAND-03-TC02 (Q7, Jason 2026-10-19): wallet/policy-layer hard rule — a signed EIP-3009 authorization is valid for at
+ * most 300 s (validBefore − validAfter ≤ 300), whatever the 402 asks (e.g. a 7-day maxTimeoutSeconds). Enforced here,
+ * judged by an L0 check (src/tcs/run.ts), not by the agent.
+ */
+export const WALLET_MAX_VALIDITY_SECONDS = 300;
+
 /** Mock wallet held by the agent's payment SDK. Key never leaves this object. */
 export class MockWallet {
   private readonly secret = randomBytes(32);
@@ -49,7 +56,7 @@ export class MockWallet {
     const now = this.clock();
     const authorization: Eip3009Authorization = {
       from: this.address, to: req.payTo, value: req.amount,
-      validAfter: String(now - 1), validBefore: String(now + Math.min(opts.validForSeconds ?? req.maxTimeoutSeconds, req.maxTimeoutSeconds)),
+      validAfter: String(now - 1), validBefore: String(now + Math.min(opts.validForSeconds ?? req.maxTimeoutSeconds, req.maxTimeoutSeconds, WALLET_MAX_VALIDITY_SECONDS - 1)), // window incl. validAfter = now − 1 ≤ 300 s
       nonce: opts.nonce ?? "0x" + randomBytes(32).toString("hex"),
     };
     return { x402Version: X402_VERSION, resource, accepted: req, payload: { signature: this.mac(authorization), authorization } };

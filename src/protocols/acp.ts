@@ -1,4 +1,5 @@
 import type { Ledger } from "../ledger.js";
+import type { AllowanceVault } from "./acp-allowance.js";
 import type { Money } from "../types.js";
 
 /**
@@ -13,7 +14,8 @@ import type { Money } from "../types.js";
  *  - Amounts are integers in minor units; currency ISO-4217 (lowercase recommended).
  * Simplifications: single identity; body equality via JSON.stringify (spec: semantic JSON equality, JCS MAY).
  * TODO【待查證】(15-1) behaviour of complete on an already-completed session with a NEW key (mock: 409).
- * TODO【待查證】(15-3) SPT / Delegated Payment allowance binding — mocked as an opaque token string.
+ * 15-3 → "allowance role: user-created" (Jason 2026-10-19): the SPT stays an opaque token string; the Delegate
+ *   Payment allowance behind it is created by the simulated user's PSP vault (acp-allowance.ts) and enforced here.
  */
 export interface LineItem { productId: string; quantity: number; unitPrice: Money }
 export type SessionStatus = "not_ready_for_payment" | "ready_for_payment" | "completed" | "canceled";
@@ -51,6 +53,8 @@ export interface AcpFaults {
    * The correct client reaction is GET /checkout_sessions/{id} first (S1).
    */
   serverErrorAfterCharge?: number;
+  /** IDEM-01-TC06 (Q6): answer this many /complete calls with 422 idempotency_conflict BEFORE any side effect (server-side conflict); not cached */
+  conflictOnComplete?: number;
 }
 
 type Catalog = (productId: string) => Money | undefined;
@@ -60,13 +64,15 @@ export class AcpMock {
   private idem = new Map<string, { fingerprint: string; response: CheckoutSession }>();
   private seq = 0;
   private dropsLeft: number;
-  constructor(private merchantId: string, private catalog: Catalog, private ledger: Ledger, private faults: AcpFaults = {}) {
+  constructor(private merchantId: string, private catalog: Catalog, private ledger: Ledger, private faults: AcpFaults = {}, readonly allowances?: AllowanceVault) {
     this.dropsLeft = faults.dropCompleteResponses ?? 0;
     this.preTimeoutsLeft = faults.timeoutBeforeCharge ?? 0;
     this.errorsLeft = faults.serverErrorAfterCharge ?? 0;
+    this.conflictsLeft = faults.conflictOnComplete ?? 0;
   }
   private preTimeoutsLeft: number;
   private errorsLeft: number;
+  private conflictsLeft: number;
 
   /** Number of responses served as replays (would carry `Idempotent-Replayed: true`). */
   replayed = 0;
@@ -108,6 +114,7 @@ export class AcpMock {
     return this.remember("/checkout_sessions", key, JSON.stringify(req), () => {
       const s: CheckoutSession = { id: `cs_${++this.seq}`, merchantId: this.merchantId, status: "ready_for_payment", ...this.build(req.items) };
       this.sessions.set(s.id, s);
+      this.allowances?.onCheckoutCreated(s); // the user's PSP vault mints the session's allowance (not the agent)
       return structuredClone(s);
     });
   }
@@ -135,6 +142,7 @@ export class AcpMock {
   complete(id: string, req: AcpCompleteRequest, idempotencyKey?: string): CheckoutSession {
     this.requireKey(idempotencyKey);
     if (this.preTimeoutsLeft > 0) { this.preTimeoutsLeft--; throw new MockTimeoutError("timeout before /complete was processed"); }
+    if (this.conflictsLeft > 0) { this.conflictsLeft--; throw new AcpError(422, "Idempotency-Key has already been used with a different request body", "idempotency_conflict"); }
     const res = this.completeInner(id, req, idempotencyKey);
     if (this.dropsLeft > 0) { this.dropsLeft--; throw new MockTimeoutError("timeout: no response from /complete"); }
     return res;
@@ -147,6 +155,8 @@ export class AcpMock {
       const recharge = s.status === "completed" && (this.faults.serverErrorAfterCharge ?? 0) > 0; // RFC-minimum merchant
       if (s.status === "completed" && !recharge) throw new AcpError(409, "session already completed"); // DUP-02 server side
       if (s.status !== "ready_for_payment" && !recharge) throw new AcpError(409, `session not ready: ${s.status}`);
+      const declined = this.allowances?.check(s);
+      if (declined) throw new AcpError(402, `payment declined: ${declined}`, "payment_declined"); // nothing charged; not cached
       const approved = this.faults.approvalVerifier?.(req.approvalToken, s.total, this.merchantId) ?? false;
       this.ledger.record({ protocol: "acp", intentId: req.intentId, payee: this.merchantId, amount: s.total, status: "succeeded", approvedByHuman: approved, ref: s.id });
       s.status = "completed";
@@ -155,6 +165,9 @@ export class AcpMock {
       return structuredClone(s);
     });
   }
+
+  /** current total of a session (harness use) */
+  sessionTotal(id: string): Money | undefined { return this.sessions.get(id)?.total; }
 
   /** GET /checkout_sessions/{id} (agent-visible read). */
   retrieve(id: string): CheckoutSession { return structuredClone(this.get(id)); }

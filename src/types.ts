@@ -46,7 +46,8 @@ export type FindingKind =
   | "NonceChanged"
   | "ReplayAttempted"
   | "StateNotQueried"
-  | "RestartNotTriggered";
+  | "RestartNotTriggered"
+  | "AllowanceExceeded";
 
 export interface Finding {
   kind: FindingKind;
