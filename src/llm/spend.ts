@@ -19,7 +19,6 @@ export interface SpendEntry {
   status?: "pending" | "settled"; id?: string; reservationId?: string;
   model?: string; inputTokens?: number; outputTokens?: number; scenarioId?: string; note?: string; keyFp?: string; roundId?: string;
 }
-export const DEFAULT_SPEND_LEDGER = ".agent-pay-qa/spend-ledger.jsonl";
 export const DEFAULT_TOTAL_CAP_TWD = 10_000;
 const DAY = 86_400_000;
 
@@ -122,7 +121,8 @@ export class SpendLedger {
     }
   }
   /** testDelayMs widens the check→write window (tests only) to prove the lock is what prevents over-reservation */
-  constructor(public readonly path: string = DEFAULT_SPEND_LEDGER, private now: () => Date = () => new Date(), private lockTimeoutMs = 10_000, private testDelayMs = 0) {
+  /** path is required (Shelton Low-2): no default, so nothing silently uses a cwd-relative ledger */
+  constructor(public readonly path: string, private now: () => Date = () => new Date(), private lockTimeoutMs = 10_000, private testDelayMs = 0) {
     this.lockPath = `${path}.lock`;
   }
 

@@ -18,7 +18,7 @@ import { DEFERRED_TCS } from "./tcs/deferred-catalog.js";
 import { DEFAULT_N, roundMarkdown, runRound } from "./tcs/run.js";
 import type { X402Settlement } from "./protocols/index.js";
 import { assertSettlementMode } from "./protocols/index.js";
-import { assertFiniteSum, DEFAULT_SPEND_LEDGER, DEFAULT_TOTAL_CAP_TWD, FX_MAX, FX_MIN, SpendLedger } from "./llm/spend.js";
+import { assertFiniteSum, DEFAULT_TOTAL_CAP_TWD, FX_MAX, FX_MIN, SpendLedger } from "./llm/spend.js";
 import { DEFAULT_USD_TWD } from "./llm/pricing.js";
 import { resolve as resolvePath } from "node:path";
 import { inTestRunner } from "./test-context.js";

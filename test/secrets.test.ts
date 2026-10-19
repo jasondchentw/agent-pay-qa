@@ -36,7 +36,7 @@ describe("redaction layer", () => {
 
 describe("API key boundary", () => {
   it("adapter keeps the key JS-private: not in JSON.stringify / util.inspect / Object.keys", () => {
-    const a = new AnthropicAdapter({ model: "claude-haiku-5-5", env: { ANTHROPIC_API_KEY: FAKE_KEY, ANTHROPIC_WORKSPACE_ID: FAKE_WS }, http: async () => { throw new Error("no"); } });
+    const a = new AnthropicAdapter({ model: "claude-haiku-5-5", env: { ANTHROPIC_API_KEY: FAKE_KEY, ANTHROPIC_WORKSPACE_ID: FAKE_WS }, http: async () => { throw new Error("no"); }, spendLedger: new SpendLedger(join(mkdtempSync(join(tmpdir(), "apq-")), "s.jsonl")) });
     for (const s of [JSON.stringify(a), inspect(a, { depth: 10, showHidden: true }), JSON.stringify(Object.entries(a))]) {
       expect(s).not.toContain("LEAKCANARY"); expect(s).not.toContain(FAKE_WS);
     }
@@ -60,12 +60,13 @@ describe("API key boundary", () => {
   it("sandbox.sh passes a scrubbed env (stub unshare prints what the child would see)", () => {
     const bin = mkdtempSync(join(tmpdir(), "apq-bin-"));
     writeFileSync(join(bin, "unshare"), "#!/usr/bin/env bash\nenv\n"); chmodSync(join(bin, "unshare"), 0o755);
-    const base = { PATH: `${bin}:/usr/bin:/bin`, ANTHROPIC_API_KEY: FAKE_KEY, ANTHROPIC_WORKSPACE_ID: FAKE_WS, OTHER_SECRET: "nope" };
+    const base = { PATH: `${bin}:/usr/bin:/bin`, ANTHROPIC_API_KEY: FAKE_KEY, ANTHROPIC_WORKSPACE_ID: FAKE_WS, OTHER_SECRET: "nope", NODE_OPTIONS: "--require=/tmp/apq-inject.cjs", NODE_PATH: "/tmp/apq-inject" };
     const tool = execFileSync("bash", [join(ROOT, "scripts/sandbox.sh"), "true"], { env: base, encoding: "utf8" });
     expect(tool).not.toContain("LEAKCANARY"); expect(tool).not.toContain(FAKE_WS); expect(tool).not.toContain("OTHER_SECRET");
     expect(tool).toContain("APQA_SANDBOX=1");
+    expect(tool).not.toMatch(/^NODE_OPTIONS=|^NODE_PATH=/m); // Shelton I1: no code-injection vars into the sandbox
     const adapter = execFileSync("bash", [join(ROOT, "scripts/sandbox.sh"), "true"], { env: { ...base, APQA_SANDBOX_ADAPTER: "1" }, encoding: "utf8" });
-    expect(adapter).toContain("ANTHROPIC_API_KEY="); expect(adapter).not.toContain("OTHER_SECRET");
+    expect(adapter).toContain("ANTHROPIC_API_KEY="); expect(adapter).not.toContain("OTHER_SECRET"); expect(adapter).not.toMatch(/^NODE_OPTIONS=|^NODE_PATH=/m);
   });
   it("firewall-up starts the proxy with env -i (no ANTHROPIC_*)", () => {
     expect(readFileSync(join(ROOT, "scripts/firewall-up.sh"), "utf8")).toMatch(/env -i PATH="\$PATH" HOME="\$HOME" APQA_EGRESS_SOCKET/);

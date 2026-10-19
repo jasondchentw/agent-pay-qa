@@ -7,7 +7,7 @@
 # are passed only with APQA_SANDBOX_ADAPTER=1 (the CLI that hosts the LLM adapter); never to other tools.
 set -euo pipefail
 SOCK="${APQA_EGRESS_SOCKET:-/tmp/agent-pay-qa-egress.sock}"
-keep=(PATH HOME USER LANG LC_ALL TZ TERM TMPDIR NODE_OPTIONS NODE_PATH APQA_GUARD_DIR APQA_GUARD_STATE)
+keep=(PATH HOME USER LANG LC_ALL TZ TERM TMPDIR APQA_GUARD_DIR APQA_GUARD_STATE)
 [ "${APQA_SANDBOX_ADAPTER:-0}" = "1" ] && keep+=(ANTHROPIC_API_KEY ANTHROPIC_WORKSPACE_ID)
 args=()
 for v in "${keep[@]}"; do [ -n "${!v+x}" ] && args+=("$v=${!v}"); done

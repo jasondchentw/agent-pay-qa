@@ -4,7 +4,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { __testHooks, main } from "../src/cli.js";
-import { __setTestLedgerHome, importMetaPath, initLedger, legacyLedgers, systemHome, testLedgerHomeInEffect, userLedgerPath } from "../src/llm/ledger-location.js";
+import { importMetaPath, initLedger, legacyLedgers, systemHome, testLedgerHomeInEffect, userLedgerPath } from "../src/llm/ledger-location.js";
 import { SpendLedger } from "../src/llm/spend.js";
 
 // Shelton r2/r3. Everything runs in throwaway homes and git repos under /tmp; the real home, the real repo and its legacy
@@ -38,10 +38,10 @@ afterEach(() => { Object.assign(__testHooks, saved); delete process.env.GIT_DIR;
 describe("R1: one per-OS-user ledger, independent of git and $HOME", () => {
   it("location comes from the system account (os.userInfo), not $HOME", () => {
     const old = process.env.HOME;
-    // ledger isolation: test the PRODUCTION resolution with the test override cleared (path computation only; no file access)
-    const iso = testLedgerHomeInEffect();
-    try { __setTestLedgerHome(undefined); process.env.HOME = "/tmp/evil-home"; expect(systemHome()).not.toBe("/tmp/evil-home"); expect(systemHome()).toBe(userInfo().homedir); expect(userLedgerPath(systemHome())).toBe(join(systemHome(), ".agent-pay-qa", "spend-ledger.jsonl")); } finally { process.env.HOME = old; __setTestLedgerHome(iso); }
-    expect(systemHome()).toBe(iso);
+    // ledger isolation: test the PRODUCTION resolution explicitly, path computation only (no file access)
+    const real = () => systemHome({ allowRealHomeForPathOnly: true });
+    try { process.env.HOME = "/tmp/evil-home"; expect(real()).not.toBe("/tmp/evil-home"); expect(real()).toBe(userInfo().homedir); expect(userLedgerPath(real())).toBe(join(real(), ".agent-pay-qa", "spend-ledger.jsonl")); } finally { process.env.HOME = old; }
+    expect(systemHome()).toBe(testLedgerHomeInEffect()); // without the flag: the test home
   });
   it("worktree, fresh clone, nested git init and GIT_DIR all see the same spend (no reset)", async () => {
     const r = repo();

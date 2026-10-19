@@ -12,7 +12,7 @@ import { importMetaPath, KNOWN_REPOS, LEGACY_REL, systemHome, userLedgerPath } f
 
 export type Fingerprint = { path: string; exists: boolean; size?: number; mtimeMs?: number; ino?: number; mode?: number; sha256?: string };
 export function guardedPaths(cwd = process.cwd()): string[] {
-  const h = systemHome(); // main process: no test override exists here → the real home
+  const h = systemHome({ allowRealHomeForPathOnly: true }); // path only: the real files are fingerprinted, never opened for writing
   return [...new Set([userLedgerPath(h), importMetaPath(h), ...KNOWN_REPOS.map((r) => join(r, LEGACY_REL)), join(cwd, LEGACY_REL)])];
 }
 export function fingerprint(path: string): Fingerprint {

@@ -5,6 +5,7 @@ import { firewallPreflight, FirewallNotActive } from "../src/egress/preflight.js
 import { createEgressProxy } from "../src/egress/proxy.js";
 import { EgressDenied, openTunnel, proxiedHttpClient } from "../src/egress/tunnel.js";
 import { AnthropicAdapter } from "../src/adapters/anthropic.js";
+import { SpendLedger } from "../src/llm/spend.js";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -80,7 +81,7 @@ describe("egress proxy + tunnel (local mocks only)", () => {
     await expect(http("https://example.com/v1", { method: "POST", headers: {}, body: "" })).rejects.toThrow(EgressBlocked);
   });
   it("Anthropic adapter uses the proxy socket inside the sandbox", async () => {
-    const a = new AnthropicAdapter({ model: "claude-haiku-5-5", env: { APQA_SANDBOX: "1", APQA_EGRESS_SOCKET: "/nonexistent.sock" } });
+    const a = new AnthropicAdapter({ model: "claude-haiku-5-5", env: { APQA_SANDBOX: "1", APQA_EGRESS_SOCKET: "/nonexistent.sock" }, spendLedger: new SpendLedger(join(mkdtempSync(join(tmpdir(), "apq-")), "s.jsonl")) });
     const http = (a as unknown as { o: { http: (u: string, i: object) => Promise<unknown> } }).o.http;
     await expect(http("https://api.anthropic.com/v1/messages", { method: "POST", headers: {}, body: "{}" })).rejects.toThrow(/ENOENT/);
   });
