@@ -9,7 +9,7 @@ export { DailyLlmCapExceeded } from "./spend.js";
 export const DEFAULT_DAILY_CAP_USD = 5;
 export class DailyLlmCap {
   constructor(private ledger: SpendLedger, public readonly capUsd = DEFAULT_DAILY_CAP_USD, private fx = 32.16) {
-    if (!(capUsd > 0)) throw new Error("daily cap must be > 0");
+    if (typeof capUsd !== "number" || !Number.isFinite(capUsd) || capUsd <= 0) throw new Error(`daily cap must be a finite number > 0 (got ${String(capUsd)})`);
   }
   spentUsd(): number { return this.ledger.llmUsdToday(this.fx); }
   check(worstUsd: number): void {

@@ -34,6 +34,19 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 
 export interface ReserveRequest { worstUsd: number; fx: number; dailyCapUsd: number; totalCapTwd: number; model?: string; scenarioId?: string; keyFp?: string; roundId?: string; roundCapUsd?: number }
 
+/** Defense in depth (Shelton M1 2026-10-19): a NaN/Infinity/≤0 cap makes every `x > cap` false and silently disables it. */
+export class InvalidCapError extends Error { override name = "InvalidCapError"; }
+/** A ledger whose sums are not finite (e.g. a line with costUsd:"abc") fails closed: no run, no reservation. */
+export class LedgerCorruptError extends Error { override name = "LedgerCorruptError"; }
+export function assertFinitePositive(v: Record<string, unknown>): void {
+  for (const [k, n] of Object.entries(v)) {
+    if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) throw new InvalidCapError(`invalid ${k}: ${typeof n === "string" ? JSON.stringify(n) : String(n)} (must be a finite number > 0)`);
+  }
+}
+export function assertFiniteSum(name: string, v: number, path: string): number {
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new LedgerCorruptError(`refusing: spend ledger ${path} is corrupt (${name} = ${String(v)}); fix or move the bad line, nothing was run`);
+  return v;
+}
 export class SpendLedger {
   readonly lockPath: string;
   /** testDelayMs widens the check→write window (tests only) to prove the lock is what prevents over-reservation */
@@ -117,14 +130,15 @@ export class SpendLedger {
 
   /** Atomic check + reserve. Throws (and writes nothing) if the worst case would cross the daily or 90-day cap. */
   reserve(r: ReserveRequest): string {
+    assertFinitePositive({ worstUsd: r.worstUsd, fx: r.fx, dailyCapUsd: r.dailyCapUsd, totalCapTwd: r.totalCapTwd, ...(r.roundCapUsd !== undefined ? { roundCapUsd: r.roundCapUsd } : {}) });
     return this.withLock(() => {
-      const today = this.llmUsdToday(r.fx);
+      const today = assertFiniteSum("today's LLM spend (US$)", this.llmUsdToday(r.fx), this.path);
       if (today + r.worstUsd > r.dailyCapUsd) throw new DailyLlmCapExceeded(`daily LLM cap US$${r.dailyCapUsd} (Asia/Taipei day) would be exceeded (spent+reserved today US$${today.toFixed(4)}, next call worst case US$${r.worstUsd.toFixed(4)}); stopping, no retries`);
       if (r.roundId && r.roundCapUsd !== undefined) {
-        const rs = this.roundUsd(r.roundId);
+        const rs = assertFiniteSum("round spend (US$)", this.roundUsd(r.roundId), this.path);
         if (rs + r.worstUsd > r.roundCapUsd) throw new RoundCapExceededShared(`round cap US$${r.roundCapUsd} would be exceeded for round ${r.roundId} (all processes: spent+reserved US$${rs.toFixed(4)}, next call worst case US$${r.worstUsd.toFixed(4)})`);
       }
-      const t90 = this.total90d();
+      const t90 = assertFiniteSum("90-day spend (NT$)", this.total90d(), this.path);
       if (t90 + r.worstUsd * r.fx > r.totalCapTwd) throw new BudgetCapError(`90-day cap NT$${r.totalCapTwd} would be exceeded (spent+reserved NT$${t90.toFixed(2)}, next call worst case NT$${(r.worstUsd * r.fx).toFixed(2)})`);
       if (this.testDelayMs) sleepSync(this.testDelayMs);
       const id = `res_${randomUUID()}`;

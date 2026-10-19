@@ -10,7 +10,16 @@
 
 **Conversion (fx 32.16):** per round US$3 ≈ NT$96.48; daily US$5 ≈ NT$160.80; 90-day NT$10,000 ≈ US$310.95.
 
-**At most one full round per Taipei day (Shelton M1, 2026-10-19).** Before any LLM call, `round` refuses (exit 2, nothing written to the spend ledger) if today's Asia/Taipei LLM spend (settled + open reservations) plus this round's worst case exceeds the daily cap. The round's worst case is `min(estimate worst case, round cap)`, because `RoundBudget` aborts a round at the round cap. With US$3 / US$5, a second full round on the same Taipei day is refused upfront instead of being aborted halfway by `DailyLlmCapExceeded` (which wasted up to about US$2.3). The next Taipei day (after 00:00 Asia/Taipei) is allowed again.
+**Daily pre-check before a run (Shelton M1/L4, 2026-10-19).** Before any LLM call, `round` refuses (exit 2, nothing written to the spend ledger) when today's Asia/Taipei LLM spend (settled + open reservations) + this round's worst case > the daily cap. The round's worst case is `min(estimate worst case, round cap)`, because `RoundBudget` aborts a round at the round cap; for a full P0 round that is US$3. So a round is refused when **today's spend + US$3 > US$5**, i.e. once more than US$2 has been spent today. This is not "one round per day": if the first round actually spent ≤ US$2 (it typically spends ~0.57× the expected estimate), a second round is allowed. An allowed round is not cut off by `DailyLlmCapExceeded` (up to the one-call overshoot noted below). The next Taipei day (after 00:00 Asia/Taipei) starts from zero. The legacy `run --adapter anthropic:` path has the same pre-check, using its estimate worst case (it has no round cap). `--dry-run` prints the daily-cap status line. A worst-case estimate that is not a finite number > 0 is refused.
+
+Race (L1, documented, not fixed): the pre-check is a read, not a reservation, so two runs started at the same moment can both pass it. The binding daily cap is still the per-call `reserve()` under the ledger lock, so the second run can be aborted mid-way (waste), but the cap is never exceeded. Making it atomic would need a run-level reservation written to the ledger, which the pre-check deliberately does not do.
+
+**Numeric flags are validated first (Shelton M1 + baseline, 2026-10-19), exit 2 before anything else:**
+- `--max-round-usd`, `--max-daily-usd`, `--max-total-twd`: plain decimal (digits, optional `.digits`), > 0 and ≤ the approved caps US$3 / US$5 / NT$10,000. Lower values are allowed; there is **no override flag** (Jason: trust/security over convenience).
+- `--fx`, `--max-run-twd` (or `off`): plain decimal > 0. `--n`, `--runs`, `--max-turns`, `--max-tokens`: positive whole numbers.
+- Refused: `abc`, `NaN`, `5abc`, `Infinity`, `1e9`, `0x5`, empty, whitespace, `0`, `-1`. Every flag may be given only once (a duplicate is refused, not last-wins). Messages quote the input as typed.
+- Defense in depth: `SpendLedger.reserve()` (worst case, fx, every cap), `RoundBudget` and `DailyLlmCap` throw on NaN/Infinity/≤0, because `x > NaN` is always false and would silently disable a cap.
+- A corrupt spend ledger (today's, 90-day or round sum not finite, e.g. a line with `costUsd:"abc"`) fails closed: the pre-check and every `reserve()` refuse (exit 2).
 
 ### How every API call is gated (reserve → call → settle)
 1. **Estimate the input tokens of the exact request body.**

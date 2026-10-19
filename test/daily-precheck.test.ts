@@ -23,7 +23,7 @@ describe("round: daily cap pre-check (Asia/Taipei day)", () => {
     const errs: string[] = [];
     const sp = vi.spyOn(process.stderr, "write").mockImplementation((s) => { errs.push(String(s)); return true; });
     try { expect(await main(args(ledger, out), env())).toBe(2); } finally { sp.mockRestore(); }
-    expect(errs.join("")).toMatch(/refusing: daily LLM cap US\$5 \(Asia\/Taipei day\) would be exceeded: spent today US\$2\.3000 \+ this round's worst case US\$3\.000/);
+    expect(errs.join("")).toMatch(/refusing: daily LLM cap US\$5 \(Asia\/Taipei day\) would be exceeded: spent today US\$2\.3000 \+ this round's worst case \(min of estimate worst case and round cap\) US\$3\.000/);
     expect(readFileSync(ledger, "utf8")).toBe(before);
     expect(existsSync(join(out, "round.json"))).toBe(false);
     // 3) the same spend dated the previous Taipei day: allowed again
@@ -35,7 +35,7 @@ describe("round: daily cap pre-check (Asia/Taipei day)", () => {
     const out = mkdtempSync(join(tmpdir(), "apq-"));
     const ledger = join(out, "l.jsonl");
     writeFileSync(ledger, spent(new Date(), 2.3));
-    expect(await main([...args(ledger, out), "--max-daily-usd", "6"], env())).toBe(5);
+    expect(await main([...args(ledger, out), "--max-daily-usd", "6"], env())).toBe(2); // above the approved US$5: refused (no override)
     expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--no-count-tokens", "true", "--tc", "INJ-01-TC01", "--max-daily-usd", "2.3", "--spend-ledger", ledger, "--out", out], env())).toBe(2);
   });
 });
