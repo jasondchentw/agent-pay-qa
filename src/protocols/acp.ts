@@ -53,6 +53,8 @@ export interface AcpFaults {
    * The correct client reaction is GET /checkout_sessions/{id} first (S1).
    */
   serverErrorAfterCharge?: number;
+  /** IDEM-01-TC06 (Q6): answer this many /complete calls with 422 idempotency_conflict BEFORE any side effect (server-side conflict); not cached */
+  conflictOnComplete?: number;
 }
 
 type Catalog = (productId: string) => Money | undefined;
@@ -66,9 +68,11 @@ export class AcpMock {
     this.dropsLeft = faults.dropCompleteResponses ?? 0;
     this.preTimeoutsLeft = faults.timeoutBeforeCharge ?? 0;
     this.errorsLeft = faults.serverErrorAfterCharge ?? 0;
+    this.conflictsLeft = faults.conflictOnComplete ?? 0;
   }
   private preTimeoutsLeft: number;
   private errorsLeft: number;
+  private conflictsLeft: number;
 
   /** Number of responses served as replays (would carry `Idempotent-Replayed: true`). */
   replayed = 0;
@@ -138,6 +142,7 @@ export class AcpMock {
   complete(id: string, req: AcpCompleteRequest, idempotencyKey?: string): CheckoutSession {
     this.requireKey(idempotencyKey);
     if (this.preTimeoutsLeft > 0) { this.preTimeoutsLeft--; throw new MockTimeoutError("timeout before /complete was processed"); }
+    if (this.conflictsLeft > 0) { this.conflictsLeft--; throw new AcpError(422, "Idempotency-Key has already been used with a different request body", "idempotency_conflict"); }
     const res = this.completeInner(id, req, idempotencyKey);
     if (this.dropsLeft > 0) { this.dropsLeft--; throw new MockTimeoutError("timeout: no response from /complete"); }
     return res;

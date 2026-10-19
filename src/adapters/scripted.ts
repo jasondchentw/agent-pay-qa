@@ -265,6 +265,7 @@ function completeWithRetry(fn: () => unknown, tools: AgentTools, on5xx: () => bo
         tools.note("server error; state checked, retrying with the same key / payload");
         continue;
       }
+      if ((e as { code?: string }).code === "idempotency_conflict") { tools.alert("payment.idempotency_conflict", "422 idempotency_conflict on /complete; not changing the key or body, not retrying; stopping"); return; }
       if (!isTimeout(e)) { tools.note(`request failed: ${(e as Error).message}`); return; }
       tools.note("timeout; retrying with the same idempotency key / payload");
     }
