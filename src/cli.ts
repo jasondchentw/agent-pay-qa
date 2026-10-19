@@ -117,10 +117,12 @@ export function validateNumericFlags(a: Record<string, string>): void {
  * ledger <passwd home>/.agent-pay-qa/spend-ledger.jsonl (Shelton r3 R1; home from os.userInfo(), not $HOME), which must exist
  * (create it with init-ledger) and must not be shadowed by un-imported legacy spend (R4).
  */
-type TestHooks = { allowSpendLedgerOverride: boolean; missingLedgerIsEmpty: boolean; home?: string; cwd?: string; knownRepos?: string[]; traceRoot?: string };
+type TestHooks = { allowSpendLedgerOverride: boolean; missingLedgerIsEmpty: boolean; home?: string; cwd?: string; knownRepos?: string[]; traceRoot?: string;
+  /** observe-only (Shelton Low-1, 2026-10-19): called with the adapter a real round built, so tests can check it holds the pinned ledger */
+  onAdapter?: (adapter: AgentAdapter) => void };
 export const __testHooks: TestHooks = { allowSpendLedgerOverride: false, missingLedgerIsEmpty: false };
 const NO_HOOKS: TestHooks = Object.freeze({ allowSpendLedgerOverride: false, missingLedgerIsEmpty: false });
-const hooksSet = () => __testHooks.allowSpendLedgerOverride || __testHooks.missingLedgerIsEmpty || (["home", "cwd", "knownRepos", "traceRoot"] as const).some((k) => __testHooks[k] !== undefined);
+const hooksSet = () => __testHooks.allowSpendLedgerOverride || __testHooks.missingLedgerIsEmpty || (["home", "cwd", "knownRepos", "traceRoot", "onAdapter"] as const).some((k) => __testHooks[k] !== undefined);
 /**
  * Ledger isolation (2026-10-19): the hooks are honoured ONLY inside the test runner (inTestRunner()). Outside it they are
  * ignored (production defaults), and main() refuses to run at all if any is set (assertNoHooksOutsideTests), so an
@@ -316,6 +318,7 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
   const budget = new RoundBudget(roundCap, `round_${roundId}`);
   // a dry-run never builds the adapter: no API call of any kind (no LLM call, no count_tokens), no ledger write
   const adapter = dry ? undefined : makeAdapter(adapterSpec, a, env, ledger, budget);
+  if (adapter) th().onAdapter?.(adapter); // test-only observer (in-runner only); changes nothing
   if (llmCalls) {
     // count_tokens is a network call: only for a real round (the dry-run has no adapter), only when the egress guard is
     // verifiably up (same netns + proxy path as the round); otherwise (or with --no-count-tokens) the conservative heuristic
