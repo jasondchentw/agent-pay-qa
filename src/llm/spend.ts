@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, constants as FS, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { taipeiDayStart } from "../budget-day.js";
@@ -62,14 +62,35 @@ function validateEntry(line: string, no: number, path: string): SpendEntry {
   if (o.costUsd !== undefined && !nonNeg(o.costUsd)) throw bad(`costUsd ${JSON.stringify(o.costUsd)} is not a finite number >= 0`);
   if (o.fx !== undefined && !(typeof o.fx === "number" && o.fx >= FX_MIN && o.fx <= FX_MAX)) throw bad(`fx ${JSON.stringify(o.fx)} is not within ${FX_MIN}–${FX_MAX}`);
   if (o.kind === "llm" && o.costUsd === undefined) throw bad("kind llm line without costUsd");
+  // costUsd / costTwd consistency (Shelton r3 I2): costTwd ≈ costUsd × fx; without fx the implied rate must be FX_MIN–FX_MAX
+  if (typeof o.costUsd === "number") {
+    const usd = o.costUsd, twd = o.costTwd as number;
+    if (usd > 0 && !(twd > 0)) throw bad(`costTwd ${twd} inconsistent with costUsd ${usd}`);
+    if (usd === 0 && twd !== 0) throw bad(`costTwd ${twd} inconsistent with costUsd 0`);
+    if (usd > 0 && typeof o.fx === "number" && Math.abs(twd - usd * o.fx) > 1e-6 * Math.max(1, twd)) throw bad(`costTwd ${twd} != costUsd ${usd} × fx ${o.fx}`);
+    if (usd > 0 && o.fx === undefined && !(twd / usd >= FX_MIN && twd / usd <= FX_MAX)) throw bad(`costTwd/costUsd = ${(twd / usd).toFixed(4)} is not within ${FX_MIN}–${FX_MAX}`);
+  }
   return o as unknown as SpendEntry;
 }
 /** validate a whole ledger text line by line; returns the number of entries */
 export function validateLedgerText(text: string, path: string): number {
   return text.split("\n").map((l, i) => [l, i + 1] as const).filter(([l]) => l.trim() !== "").map(([l, no]) => validateEntry(l, no, path)).length;
 }
+export class LedgerMissingError extends Error { override name = "LedgerMissingError"; }
+function readAll(fd: number): string {
+  const size = fstatSync(fd).size, buf = Buffer.alloc(size);
+  let off = 0;
+  while (off < size) { const n = readSync(fd, buf, off, size - off, off); if (n <= 0) break; off += n; }
+  return buf.subarray(0, off).toString("utf8");
+}
 export class SpendLedger {
   readonly lockPath: string;
+  /**
+   * Paid-run mode (Shelton r3 R3): the ledger must already exist and is never created (no O_CREAT, no mkdir); every open is
+   * O_NOFOLLOW + fstat(regular file); inside the lock all reads and the write go through ONE fd whose inode matches the path.
+   */
+  mustExist = false;
+  private fd: number | undefined;
   /** testDelayMs widens the check→write window (tests only) to prove the lock is what prevents over-reservation */
   constructor(public readonly path: string = DEFAULT_SPEND_LEDGER, private now: () => Date = () => new Date(), private lockTimeoutMs = 10_000, private testDelayMs = 0) {
     this.lockPath = `${path}.lock`;
@@ -77,7 +98,8 @@ export class SpendLedger {
 
   /** Exclusive cross-process lock (O_EXCL lock file holding the owner pid; stale if the owner died or >60s old). */
   withLock<T>(fn: () => T): T {
-    mkdirSync(dirname(this.path), { recursive: true });
+    if (!this.mustExist) mkdirSync(dirname(this.path), { recursive: true });
+    else if (!existsSync(dirname(this.path))) throw new LedgerMissingError(`refusing: spend ledger directory ${dirname(this.path)} is missing; nothing written`);
     const deadline = Date.now() + this.lockTimeoutMs;
     for (;;) {
       try {
@@ -99,7 +121,37 @@ export class SpendLedger {
         sleepSync(5 + Math.floor(Math.random() * 10));
       }
     }
-    try { return fn(); } finally { try { unlinkSync(this.lockPath); } catch { /* already gone */ } }
+    try {
+      if (this.fd !== undefined) return fn(); // re-entrant
+      this.fd = this.open(FS.O_RDWR | FS.O_APPEND | (this.mustExist ? 0 : FS.O_CREAT));
+      try {
+        // the path must still name the inode we hold (no swap between open and use)
+        const a = fstatSync(this.fd), b = lstatSync(this.path);
+        if (a.ino !== b.ino || a.dev !== b.dev) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} changed while opening; nothing written`);
+        return fn();
+      } finally { closeSync(this.fd); this.fd = undefined; }
+    } finally { try { unlinkSync(this.lockPath); } catch { /* already gone */ } }
+  }
+
+  /** O_NOFOLLOW open + fstat regular-file check; ENOENT → LedgerMissingError (mustExist) */
+  private open(flags: number): number {
+    let fd: number;
+    try { fd = openSync(this.path, flags | FS.O_NOFOLLOW, 0o600); } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") throw new LedgerMissingError(`refusing: spend ledger ${this.path} is missing${this.mustExist ? " (it is never re-created mid-run)" : ""}; nothing written`);
+      if (code === "ELOOP" || code === "EMLINK") throw new LedgerCorruptError(`refusing: spend ledger ${this.path} is a symlink (not allowed)`);
+      if (code === "EISDIR") throw new LedgerCorruptError(`refusing: spend ledger ${this.path} is a directory, not a file`);
+      throw new LedgerCorruptError(`refusing: spend ledger ${this.path} cannot be opened (${code ?? "error"})`);
+    }
+    const st = fstatSync(fd);
+    if (!st.isFile()) { closeSync(fd); throw new LedgerCorruptError(`refusing: spend ledger ${this.path} ${st.isDirectory() ? "is a directory, not a file" : "is not a regular file"}`); }
+    return fd;
+  }
+  private readText(): string {
+    if (this.fd !== undefined) return readAll(this.fd);
+    let fd: number;
+    try { fd = this.open(FS.O_RDONLY); } catch (e) { if (e instanceof LedgerMissingError && !this.mustExist) return ""; throw e; }
+    try { return readAll(fd); } finally { closeSync(fd); }
   }
 
   /** stale-lock removals are logged to <ledger>.lock.log and stderr (Shelton verify #1) */
@@ -116,13 +168,8 @@ export class SpendLedger {
   }
 
   entries(): SpendEntry[] {
-    // lstat, no symlink following (Shelton r2 N1/I3): a symlink, directory or other non-regular ledger fails closed
-    let st;
-    try { st = lstatSync(this.path); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw new LedgerCorruptError(`refusing: spend ledger ${this.path} cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})`); }
-    if (st.isSymbolicLink()) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} is a symlink (not allowed)`);
-    if (!st.isFile()) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} ${st.isDirectory() ? "is a directory, not a file" : "is not a regular file"}`);
-    // every line is validated (Shelton v2 M2/L1/I5): a bad line fails closed for every read and every reserve()
-    return readFileSync(this.path, "utf8").split("\n").map((l, i) => [l, i + 1] as const).filter(([l]) => l.trim() !== "").map(([l, no]) => validateEntry(l, no, this.path));
+    // every line is validated (Shelton v2 M2/L1/I5); symlink / directory / non-regular ledgers fail closed (O_NOFOLLOW + fstat)
+    return this.readText().split("\n").map((l, i) => [l, i + 1] as const).filter(([l]) => l.trim() !== "").map(([l, no]) => validateEntry(l, no, this.path));
   }
 
   /** Effective charges: settled reservations at actual cost, open reservations at worst case, legacy entries as-is. */
@@ -181,8 +228,13 @@ export class SpendLedger {
 
   append(e: Omit<SpendEntry, "ts">): void { this.withLock(() => this.write(e)); }
 
+  /** only inside withLock: appends through the locked fd; separates from a last line lacking "\n" (byte-exact imports) */
   private write(e: Omit<SpendEntry, "ts">): void {
-    try { const st = lstatSync(this.path); if (st.isSymbolicLink() || !st.isFile()) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} is not a regular file; nothing written`); } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
-    appendFileSync(this.path, JSON.stringify(redactDeep({ ts: this.now().toISOString(), ...e })) + "\n");
+    if (this.fd === undefined) throw new Error("internal: SpendLedger.write outside the lock");
+    const size = fstatSync(this.fd).size;
+    let sep = "";
+    if (size > 0) { const b = Buffer.alloc(1); readSync(this.fd, b, 0, 1, size - 1); if (b[0] !== 0x0a) sep = "\n"; }
+    writeSync(this.fd, sep + JSON.stringify(redactDeep({ ts: this.now().toISOString(), ...e })) + "\n");
   }
+
 }

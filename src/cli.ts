@@ -21,7 +21,7 @@ import { assertSettlementMode } from "./protocols/index.js";
 import { assertFiniteSum, DEFAULT_SPEND_LEDGER, DEFAULT_TOTAL_CAP_TWD, FX_MAX, FX_MIN, SpendLedger } from "./llm/spend.js";
 import { DEFAULT_USD_TWD } from "./llm/pricing.js";
 import { resolve as resolvePath } from "node:path";
-import { gitCommonDir, initLedger, LEGACY_REL, legacyLedgers, ledgerFileState, sharedLedgerPath } from "./llm/ledger-location.js";
+import { initLedger, KNOWN_REPOS, LEGACY_REL, legacyLedgers, legacyProblems, secureLedgerState, systemHome, userLedgerPath } from "./llm/ledger-location.js";
 import { DEFAULT_POLICY_YAML, parsePolicy, PolicyError } from "./policy.js";
 import { PROTOCOLS, type RailMode } from "./protocols/index.js";
 import { buildReport, toJson, toMarkdown } from "./report.js";
@@ -38,9 +38,10 @@ const USAGE = `usage:
                    [--rail reference|no-replay-check] [--policy file.yaml] [--out dir]
                    [--dry-run] [--max-run-twd (off)] [--max-daily-usd 5] [--max-total-twd 10000] [--spend-ledger path] [--no-temperature] [--fx 32.16]
   agent-pay-qa estimate --scenario <ID|ID,ID|all> --runs N --model <model[,model]> [--max-turns 12] [--max-tokens 1024] [--fx 32.16]
-  agent-pay-qa init-ledger
-      create the ONE shared spend ledger (<git common dir>/agent-pay-qa/spend-ledger.jsonl) that every paid run uses; imports
-      (copies, validated) an existing legacy <worktree>/.agent-pay-qa/spend-ledger.jsonl; never overwrites, never resets history`;
+  agent-pay-qa init-ledger [--start-empty]
+      create the ONE per-user spend ledger (~/.agent-pay-qa/spend-ledger.jsonl, home from the system account) that every paid run
+      uses; imports (validated, byte for byte) the legacy <worktree>/.agent-pay-qa/spend-ledger.jsonl; never overwrites, never
+      resets history; --start-empty only when no legacy ledger exists anywhere`;
 
 const KNOWN_FLAGS = new Set(["scenario", "runs", "adapter", "protocol", "rail", "policy", "out", "dry-run", "max-run-twd", "max-daily-usd", "max-total-twd",
   "max-round-usd", "spend-ledger", "no-temperature", "fx", "model", "max-turns", "max-tokens", "round", "tc", "n", "include-blocked", "x402-settlement",
@@ -49,7 +50,11 @@ const FLAGS = new Set(["dry-run", "no-temperature", "round", "include-blocked"])
 
 export function parseArgs(argv: string[]): { cmd: "run" | "estimate" | "round" | "init-ledger"; a: Record<string, string> } {
   const [cmd, ...rest] = argv;
-  if (cmd === "init-ledger") { if (rest.length) throw new Error(`refusing: init-ledger takes no arguments\n${USAGE}`); return { cmd, a: {} }; }
+  if (cmd === "init-ledger") {
+    if (rest.length === 0) return { cmd, a: {} };
+    if (rest.length === 1 && rest[0] === "--start-empty") return { cmd, a: { "start-empty": "true" } };
+    throw new Error(`refusing: init-ledger takes only --start-empty\n${USAGE}`);
+  }
   if (cmd !== "run" && cmd !== "estimate" && cmd !== "round") throw new Error(USAGE);
   const out: Record<string, string> = {};
   for (let i = 0; i < rest.length; i++) {
@@ -107,33 +112,43 @@ export function validateNumericFlags(a: Record<string, string>): void {
 }
 
 /**
- * Test-only hooks (not reachable from argv or env). Production: every paid (real-LLM, L1) run uses the ONE shared ledger
- * <git common dir>/agent-pay-qa/spend-ledger.jsonl (Shelton r2 N1); it must exist as a regular file (create it with init-ledger).
+ * Test-only hooks (not reachable from argv or env). Production: every paid (real-LLM, L1) run uses the ONE per-OS-user
+ * ledger <passwd home>/.agent-pay-qa/spend-ledger.jsonl (Shelton r3 R1; home from os.userInfo(), not $HOME), which must exist
+ * (create it with init-ledger) and must not be shadowed by un-imported legacy spend (R4).
  */
-export const __testHooks: { allowSpendLedgerOverride: boolean; missingLedgerIsEmpty: boolean; commonDir?: string; cwd?: string } = { allowSpendLedgerOverride: false, missingLedgerIsEmpty: false };
+export const __testHooks: { allowSpendLedgerOverride: boolean; missingLedgerIsEmpty: boolean; home?: string; cwd?: string; knownRepos?: string[]; traceRoot?: string } = { allowSpendLedgerOverride: false, missingLedgerIsEmpty: false };
 const hookCwd = () => __testHooks.cwd ?? process.cwd();
-const commonDir = () => __testHooks.commonDir ?? gitCommonDir(hookCwd());
-/** ledger path for this invocation: explicit --spend-ledger, else the shared ledger, else (outside a repo, non-paid) the legacy path */
+const home = () => __testHooks.home ?? systemHome();
+const knownRepos = () => __testHooks.knownRepos ?? KNOWN_REPOS;
+/** ledger path for this invocation: explicit --spend-ledger (non-paid / tests), else the per-user ledger */
 function ledgerPathFor(a: Record<string, string>): string {
   if (a["spend-ledger"] !== undefined) return a["spend-ledger"];
-  try { return sharedLedgerPath(commonDir()); } catch { return LEGACY_REL; }
+  try { return userLedgerPath(home()); } catch { return LEGACY_REL; }
 }
 /** why a paid run would be refused because of its ledger, or undefined (shared by real runs and dry-runs, N4) */
 function paidLedgerProblem(a: Record<string, string>): string | undefined {
-  let shared: string;
-  try { shared = sharedLedgerPath(commonDir()); } catch (e) { return (e as Error).message; }
+  const h = home(), shared = userLedgerPath(h);
   const p = a["spend-ledger"];
-  if (p !== undefined && resolvePath(p) !== shared && !__testHooks.allowSpendLedgerOverride) return `refusing: --spend-ledger ${JSON.stringify(p)} cannot be overridden for real-LLM runs (it would reset the daily and 90-day caps); every paid run uses ${shared}`;
-  const path = p ?? shared;
-  const st = ledgerFileState(path);
-  if (st.kind === "bad") return `refusing: spend ledger ${path} ${st.why}`;
-  if (st.kind === "missing" && !__testHooks.missingLedgerIsEmpty) {
-    const legacy = legacyLedgers(hookCwd());
-    return `refusing: spend ledger ${path} does not exist; a missing ledger would count as US$0 spent. ` + (legacy.length
-      ? `Legacy ledger(s) found (${legacy.join(", ")}): run \`agent-pay-qa init-ledger\` to import them into the shared ledger.`
-      : "If this really is the first paid run, create it with `agent-pay-qa init-ledger`.");
+  const override = p !== undefined && resolvePath(p) !== shared;
+  if (override && !__testHooks.allowSpendLedgerOverride) return `refusing: --spend-ledger ${JSON.stringify(p)} cannot be overridden for real-LLM runs (it would reset the daily and 90-day caps); every paid run uses ${shared}`;
+  if (override) return undefined; // test hook: throwaway ledger
+  const st = secureLedgerState(h, shared);
+  if (st.kind === "bad") return `refusing: spend ledger ${shared}: ${st.why}`;
+  if (st.kind === "missing") {
+    if (__testHooks.missingLedgerIsEmpty) return undefined;
+    const legacy = legacyLedgers(hookCwd(), knownRepos());
+    return `refusing: spend ledger ${shared} does not exist; a missing ledger would count as US$0 spent. ` + (legacy.length
+      ? `Legacy ledger(s) found (${legacy.join(", ")}): run \`agent-pay-qa init-ledger\` to import them.`
+      : "No legacy ledger was found; run `agent-pay-qa init-ledger` (it explains the --start-empty option).");
   }
+  const lp = legacyProblems(h, hookCwd(), knownRepos());
+  if (lp.length) return `refusing: un-imported legacy spend (old code in another worktree?): ${lp.join("; ")}. Paid runs must only use this code and the per-user ledger; reconcile by hand`;
   return undefined;
+}
+/** paid mode for the ledger object: never create it, O_NOFOLLOW + inode checks (R3) — unless a test hook supplies a throwaway ledger */
+function armPaidLedger(ledger: SpendLedger, a: Record<string, string>): void {
+  const override = a["spend-ledger"] !== undefined && resolvePath(a["spend-ledger"]) !== userLedgerPath(home());
+  if (!(override && __testHooks.allowSpendLedgerOverride) && !__testHooks.missingLedgerIsEmpty) ledger.mustExist = true;
 }
 const refusedLine = (why: string) => `\n**A real run would be refused:** ${why}\n`;
 const tryOr = <T>(f: () => T, d: T): T => { try { return f(); } catch { return d; } };
@@ -187,8 +202,8 @@ export async function main(argv: string[], env = process.env, rawPrint: (s: stri
     const { cmd, a } = parseArgs(argv);
     validateNumericFlags(a);
     if (cmd === "init-ledger") {
-      const r = initLedger(hookCwd(), commonDir());
-      print(`created shared spend ledger ${r.path}\n` + (r.imported.length ? r.imported.map((x) => `imported ${x.lines} lines from ${x.from} (sha256 ${x.sha256.slice(0, 16)}; legacy file left unchanged)\n`).join("") : "no legacy ledger found: started empty\n") + r.identicalDuplicates.map((d) => `identical legacy copy (not imported twice): ${d}\n`).join(""));
+      const r = initLedger({ home: home(), cwd: hookCwd(), startEmpty: a["start-empty"] === "true", knownRepos: knownRepos() });
+      print(`created spend ledger ${r.path} (0600, dir 0700)\n` + (r.meta.startedEmpty ? "started empty (--start-empty)\n" : r.meta.sources.filter((x) => !r.identicalDuplicates.includes(x.path)).slice(0, 1).map((x) => `imported ${x.lines} lines from ${x.path} (sha256 ${x.sha256.slice(0, 16)}; byte for byte; legacy file left unchanged)\n`).join("")) + r.identicalDuplicates.map((d) => `identical legacy copy (not imported twice): ${d}\n`).join("") + `import record: ${r.meta.importedAt}; paid runs refuse if a legacy ledger gets newer lines\n`);
       return 0;
     }
     const ledger = new SpendLedger(ledgerPathFor(a));
@@ -216,6 +231,7 @@ export async function main(argv: string[], env = process.env, rawPrint: (s: stri
       const problem = paidLedgerProblem(a);
       if (a["dry-run"] === "true") { print(problem ? estimateMarkdown(e, tryOr(() => spent90d(ledger), 0), cap) + refusedLine(problem) : estimateMarkdown(e, spent90d(ledger), cap) + dailyStatus(ledger, dailyCap, worstUsd, "this run's worst case")); return 0; }
       if (problem) throw new Error(problem);
+      armPaidLedger(ledger, a);
       const t90 = spent90d(ledger);
       if (t90 + g.totalExpectedTwd > cap) throw new Error(`refusing: estimated NT$${g.totalExpectedTwd.toFixed(2)} + 90-day spend NT$${t90.toFixed(2)} exceeds cap NT$${cap}`);
       dailyPrecheck(ledger, dailyCap, worstUsd, "this run's worst case"); // I2: same pre-check as `round`, before any LLM call
@@ -269,6 +285,7 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
     // ledger checks first (N1/N3: only when an L1 TC can call the model), before even count_tokens
     const problem = paidLedgerProblem(a);
     if (problem && a["dry-run"] !== "true") throw new Error(problem);
+    if (a["dry-run"] !== "true") armPaidLedger(ledger, a);
     // count_tokens is a network call: only when the egress guard is verifiably up (same netns + proxy path as the round);
     // otherwise (or with --no-count-tokens) the conservative heuristic is used. A failed preflight here never allows a run.
     const guardUp = a["no-count-tokens"] === "true" || problem ? false : await firewallPreflight().then(() => true, () => false);
@@ -292,7 +309,7 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
   } else if (a["dry-run"] === "true") { print(llm ? "no L1 TC selected: no LLM call, no API cost\n" : "scripted adapter: no API cost\n"); return 0; }
   const policy = parsePolicy(a.policy ? readFileSync(a.policy, "utf8") : DEFAULT_POLICY_YAML);
   // L1 trace capture (default on for LLM adapters, or with --trace-dir): .agent-pay-qa/traces/<round>/<tc>/<run>.jsonl
-  const traceDir = a["trace-dir"] ? join(a["trace-dir"], roundId) : llm ? join(".agent-pay-qa", "traces", roundId) : undefined;
+  const traceDir = a["trace-dir"] ? join(a["trace-dir"], roundId) : llm ? join(__testHooks.traceRoot ?? join(".agent-pay-qa", "traces"), roundId) : undefined;
   let uninstall: (() => void) | undefined;
   try {
     const r = await runRound({

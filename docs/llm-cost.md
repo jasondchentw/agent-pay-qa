@@ -21,17 +21,31 @@ Race (L1, documented, not fixed): the pre-check is a read, not a reservation, so
 - Defense in depth: `SpendLedger.reserve()` (worst case, fx, every cap), `RoundBudget` and `DailyLlmCap` throw on NaN/Infinity/≤0, because `x > NaN` is always false and would silently disable a cap.
 - A corrupt spend ledger fails closed: the pre-check, dry-run and every `reserve()` refuse (exit 2). **Every line** is validated (Shelton v2 M2/L1/I5): valid JSON object, parseable `ts`, `kind` exactly `llm` or `other`, `costTwd` (and `costUsd` if present) finite and ≥ 0, `fx` (if present) finite and > 0. The error names the line number. A negative line can no longer lower today's spend, and a bad `ts` or `KIND` can no longer hide a line.
 - **Exchange rate (Shelton v2 M1):** the 90-day NT$ cap and the NT$ value booked for every reservation always use the fixed `DEFAULT_USD_TWD` (32.16, src/llm/pricing.ts), never `--fx`. `--fx` only changes the NT$ shown in estimates and must be 20–50 (else exit 2); `reserve()` also refuses a booking rate outside 20–50.
-- **One shared spend ledger (Shelton v2 L2, r2 N1/N3/N4):** every paid run (real-LLM `round` with at least one L1 TC, or real-LLM `run`; not `--dry-run`) uses **`<git common dir>/agent-pay-qa/spend-ledger.jsonl`** (`git rev-parse --git-common-dir`; for this repo `/workspace/agent-pay-qa/.git/agent-pay-qa/spend-ledger.jsonl`). It is the same file for every worktree, so switching worktree or cwd no longer resets the caps. A paid run is refused (exit 2) when:
-  - `--spend-ledger` names any other path
-  - the ledger is a symlink (e.g. to `/dev/null`), a directory or not a regular file (checked with `lstat`; also enforced inside `SpendLedger` for every read and write)
-  - the ledger does not exist. The message tells you to run `agent-pay-qa init-ledger`, and names any legacy per-worktree ledger it found.
+- **One spend ledger per OS user (Shelton v2 L2, r2 N1/N3/N4, r3 R1–R4):** every paid run (real-LLM `round` with at least one L1 TC, or real-LLM `run`; not `--dry-run`) uses **`~/.agent-pay-qa/spend-ledger.jsonl`**. `~` is the home directory from the system account (`os.userInfo()` / getpwuid), not `$HOME`; on this box that is `/home/box/.agent-pay-qa/spend-ledger.jsonl`.
+  - The location does not depend on git, so every worktree, clone, nested `git init` and `GIT_DIR` setting uses the same file. The remaining git calls (to find legacy ledgers) run with every `GIT_*` variable removed.
+  - A paid run is refused (exit 2) when:
+    - `--spend-ledger` names another path
+    - any path component from the home down is a symlink, not owned by you, or group/other-writable
+    - the ledger is a directory or not a regular file
+    - the ledger does not exist. The message points to `init-ledger` and names any legacy ledger it found.
+    - a legacy ledger has spend that was not imported (see R4 below)
+  - **During the run (R3):** the ledger is never created or re-created, and its directory is never created. Every open uses `O_NOFOLLOW` plus an `fstat` regular-file check. Inside the lock, the reads, the cap checks and the write all go through one file descriptor whose inode must match the path. A ledger deleted or swapped mid-run makes `reserve()` refuse.
+  - L0-only selections never need the ledger. `--dry-run` prints "A real run would be refused: …" with the same reason. `--spend-ledger` still works for scripted runs, dry-runs and `estimate`.
+- **`agent-pay-qa init-ledger [--start-empty]`** creates the per-user ledger (directory 0700, file 0600, owner checked, exclusive create). It **never resets history**:
+  - **Where it looks for legacy ledgers:** every worktree of `/workspace/agent-pay-qa`, every worktree of the repo containing the current directory, and the current directory itself (`<worktree>/.agent-pay-qa/spend-ledger.jsonl`).
+  - **Import:** each legacy ledger found is validated line by line and copied byte for byte; no newline is added. Later appends insert a separator if the last line has no newline. The legacy files are only read, never modified or deleted.
+  - **Duplicates:** identical copies are imported once. Differing, corrupt or symlinked legacy ledgers are refused with nothing written.
+  - **Empty start:** if no legacy ledger is found, it refuses unless you pass `--start-empty`. `--start-empty` is refused when a legacy ledger exists.
+  - **Existing ledger:** it refuses if the per-user ledger already exists.
+  - **Import record:** it writes `~/.agent-pay-qa/import.json` with the import time and the sources' sha256.
+- **Old code in other worktrees (R4):** worktrees still on older commits keep writing their own legacy ledger. A paid run on this code refuses if:
+  - any known legacy ledger has a line newer than the import time, or
+  - a non-empty legacy ledger was never imported, or
+  - the import record is missing.
 
-  L0-only selections never need the ledger. `--dry-run` prints "A real run would be refused: …" with the same reason. `--spend-ledger` still works for scripted runs, dry-runs and `estimate`.
-- **`agent-pay-qa init-ledger`** (`node dist/cli.js init-ledger`, run inside any worktree of the repo, no arguments) creates the shared ledger. It **never resets history**:
-  - If legacy ledgers (`<worktree>/.agent-pay-qa/spend-ledger.jsonl` in any worktree, e.g. `/workspace/agent-pay-qa/.agent-pay-qa/spend-ledger.jsonl`) exist, each is validated line by line and the content is copied byte for byte. The legacy files are only read, never modified or deleted.
-  - Identical legacy copies are imported once (and reported). Differing legacy ledgers, or a corrupt or symlinked one, are refused with nothing written (merge by hand first).
-  - It refuses if the shared ledger already exists, and creates it with an exclusive create (mode 0600).
+  The error names the path. **Do not run paid rounds from old worktrees** after `init-ledger`; reconcile such spend by hand.
 - Ledger integrity relies on file permissions: the ledger is not signed, so anyone who can edit it can also delete lines (Shelton r2 I1). Per-line validation catches malformed lines, not deliberate edits.
+- `costTwd` must match `costUsd × fx` (relative tolerance 1e-6). Without `fx`, `costTwd / costUsd` must be within 20–50. `costUsd > 0` requires `costTwd > 0` (r3 I2).
 - Every line's `fx` must be 20–50 when present, and every `kind:"llm"` line must have `costUsd` (r2 N2).
 - **L0-only selections (Shelton v2 L3):** if no L1 TC is selected (e.g. `--tc MAND-03-TC04`), the model is never called (L0 checks are deterministic; the LLM preflight and adapter only run for L1 TCs), so the LLM cost gates are skipped instead of refusing a US$0 worst case.
 - **Legacy `run --adapter anthropic:` (Shelton v2 L4):** runs the same firewall preflight (exit 5 if the netns + proxy guard is down) and installs the in-code egress allowlist, like `round`.

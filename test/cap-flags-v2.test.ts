@@ -107,18 +107,7 @@ describe("L2: paid runs are pinned to the default, pre-existing spend ledger", (
     expect((await run(["round", "--tc", "INJ-01-TC01", "--n", "1", "--spend-ledger", ledger, "--out", out])).code).toBe(0);
     expect((await run([...LLM_ROUND, "--dry-run", "--spend-ledger", ledger])).code).toBe(0);
   });
-  it("a missing ledger is refused for paid runs with instructions to create it", async () => {
-    __testHooks.missingLedgerIsEmpty = false;
-    const { out, ledger } = tmp();
-    for (const cmd of [LLM_ROUND, LLM_RUN]) {
-      const r = await run([...cmd, "--spend-ledger", ledger, "--out", out]);
-      expect(r.code).toBe(2);
-      expect(r.err).toMatch(/spend ledger .* does not exist; .*agent-pay-qa init-ledger/);
-    }
-    expect(existsSync(ledger)).toBe(false);
-    writeFileSync(ledger, ""); // created explicitly → gates pass, stops at the firewall preflight
-    expect((await run([...LLM_ROUND, "--tc", "INJ-01-TC01", "--spend-ledger", ledger, "--out", out])).code).toBe(5);
-  });
+  // missing-ledger refusal for the per-user ledger: see test/shared-ledger.test.ts (r3)
 });
 
 describe("L4: legacy run --adapter anthropic: runs the firewall preflight before any call", () => {
