@@ -18,11 +18,11 @@ import { DEFERRED_TCS } from "./tcs/deferred-catalog.js";
 import { DEFAULT_N, roundMarkdown, runRound } from "./tcs/run.js";
 import type { X402Settlement } from "./protocols/index.js";
 import { assertSettlementMode } from "./protocols/index.js";
-import { assertFiniteSum, DEFAULT_TOTAL_CAP_TWD, FX_MAX, FX_MIN, SpendLedger } from "./llm/spend.js";
+import { assertFiniteSum, checkIntegrity, DEFAULT_TOTAL_CAP_TWD, FX_MAX, FX_MIN, integrityPath, readIntegrityRecord, REHASH_FLAG, SpendLedger } from "./llm/spend.js";
 import { DEFAULT_USD_TWD } from "./llm/pricing.js";
 import { resolve as resolvePath } from "node:path";
 import { inTestRunner } from "./test-context.js";
-import { initLedger, REIMPORT_FLAG, KNOWN_REPOS, legacyLedgers, legacyProblems, secureLedgerState, systemHome, userLedgerPath } from "./llm/ledger-location.js";
+import { initLedger, initMarkerPath, REIMPORT_FLAG, KNOWN_REPOS, legacyLedgers, legacyProblems, readInitMarker, secureLedgerState, systemHome, userLedgerPath, writeInitMarker } from "./llm/ledger-location.js";
 import { DEFAULT_POLICY_YAML, parsePolicy, PolicyError } from "./policy.js";
 import { PROTOCOLS, type RailMode } from "./protocols/index.js";
 import { buildReport, toJson, toMarkdown } from "./report.js";
@@ -42,15 +42,23 @@ const USAGE = `usage:
   agent-pay-qa init-ledger [--start-empty] [--reimport-i-understand-spend-reset]
       create the ONE per-user spend ledger (~/.agent-pay-qa/spend-ledger.jsonl, home from the system account) that every paid run
       uses; imports (validated, byte for byte) the legacy <worktree>/.agent-pay-qa/spend-ledger.jsonl; never overwrites, never
-      resets history; --start-empty only when no legacy ledger exists anywhere`;
+      resets history; --start-empty only when no legacy ledger exists anywhere; refuses if the ledger was initialised before
+      and is now missing (~/.agent-pay-qa.initialized), unless --reimport-i-understand-spend-reset
+  agent-pay-qa ledger-rehash --accept-ledger-edit
+      accept the CURRENT per-user ledger content as the new integrity baseline (after a deliberate hand edit); every line must
+      validate; prints the old and new size / sha256`;
 
 const KNOWN_FLAGS = new Set(["scenario", "runs", "adapter", "protocol", "rail", "policy", "out", "dry-run", "max-run-twd", "max-daily-usd", "max-total-twd",
   "max-round-usd", "spend-ledger", "no-temperature", "fx", "model", "max-turns", "max-tokens", "round", "tc", "n", "include-blocked", "x402-settlement",
   "round-id", "trace-dir", "no-count-tokens"]);
 const FLAGS = new Set(["dry-run", "no-temperature", "round", "include-blocked"]);
 
-export function parseArgs(argv: string[]): { cmd: "run" | "estimate" | "round" | "init-ledger"; a: Record<string, string> } {
+export function parseArgs(argv: string[]): { cmd: "run" | "estimate" | "round" | "init-ledger" | "ledger-rehash"; a: Record<string, string> } {
   const [cmd, ...rest] = argv;
+  if (cmd === "ledger-rehash") {
+    if (rest.length !== 1 || rest[0] !== REHASH_FLAG) throw new Error(`refusing: ledger-rehash needs exactly ${REHASH_FLAG} (it accepts the current ledger content as the new integrity baseline)\n${USAGE}`);
+    return { cmd, a: { [REHASH_FLAG.slice(2)]: "true" } };
+  }
   if (cmd === "init-ledger") {
     const ok = new Set(["--start-empty", REIMPORT_FLAG]);
     if (rest.some((r) => !ok.has(r)) || new Set(rest).size !== rest.length) throw new Error(`refusing: init-ledger takes only --start-empty and ${REIMPORT_FLAG}\n${USAGE}`);
@@ -170,12 +178,32 @@ function paidLedgerProblem(a: Record<string, string>): string | undefined {
   }
   const lp = legacyProblems(h, hookCwd(), knownRepos());
   if (lp.length) return `refusing: un-imported legacy spend (old code in another worktree?): ${lp.join("; ")}. Paid runs must only use this code and the per-user ledger; reconcile by hand`;
+  // T1/T2, read-only here (a dry-run must not write): the real run repeats the check under the lock
+  try {
+    const m = readInitMarker(h), rec = readIntegrityRecord(shared);
+    if (rec) checkIntegrity(shared, readFileSync(shared), rec);
+    else if (m?.integrity) return `refusing: integrity record ${integrityPath(shared)} for spend ledger ${shared} is missing, but the init marker says one has been kept for this ledger; nothing was run. Check the ledger, then run \`agent-pay-qa ledger-rehash ${REHASH_FLAG}\``;
+  } catch (e) { return (e as Error).message; }
   return undefined;
 }
 /** paid mode for the ledger object: never create it, O_NOFOLLOW + inode checks (R3) — unless a test hook supplies a throwaway ledger */
 function armPaidLedger(ledger: SpendLedger, a: Record<string, string>): void {
   const override = a["spend-ledger"] !== undefined && resolvePath(a["spend-ledger"]) !== userLedgerPath(home());
-  if (!(override && th().allowSpendLedgerOverride) && !th().missingLedgerIsEmpty) ledger.pin(home()); // S2: identity pinned for the whole run
+  if (override && th().allowSpendLedgerOverride) return; // test hook: throwaway ledger
+  if (th().missingLedgerIsEmpty) return;
+  const h = home();
+  ledger.pin(h); // S2: identity pinned for the whole run
+  // T1: content check on every locked open from now on (and once now). T2 migration: a ledger made before the marker
+  // existed gets its first integrity record here (no ledger write) and the marker; from then on a missing record refuses.
+  const m = readInitMarker(h);
+  ledger.enableIntegrity({ requireRecord: m?.integrity === true });
+  if (ledger.lastIntegrityEvent === "recorded") process.stderr.write(`spend-ledger: no integrity record yet; recorded the current content as the baseline in ${ledger.integrityRecordPath} (first paid run with content checks; the ledger itself was not written)\n`);
+  if (ledger.lastIntegrityEvent === "appended") process.stderr.write(`spend-ledger: lines appended without an integrity update (older code in another worktree?) were accepted and recorded\n`);
+  if (!m || !m.integrity) {
+    const at = new Date().toISOString();
+    writeInitMarker(h, { v: 1, ledger: ledger.path, initializedAt: m?.initializedAt ?? at, how: m?.how ?? "migrated", integrity: true, history: [...(m?.history ?? []), { at, event: "migrated" }] });
+    process.stderr.write(`spend-ledger: created the init marker ${initMarkerPath(h)} (init-ledger now refuses to silently re-create a deleted ledger)\n`);
+  }
 }
 const refusedLine = (why: string) => `\n**A real run would be refused:** ${why}\n`;
 const tryOr = <T>(f: () => T, d: T): T => { try { return f(); } catch { return d; } };
@@ -229,6 +257,20 @@ export async function main(argv: string[], env = process.env, rawPrint: (s: stri
     assertNoHooksOutsideTests();
     const { cmd, a } = parseArgs(argv);
     validateNumericFlags(a);
+    if (cmd === "ledger-rehash") {
+      const h = home(), path = userLedgerPath(h);
+      const st = secureLedgerState(h, path);
+      if (st.kind === "bad") throw new Error(`refusing: spend ledger ${path}: ${st.why}`);
+      if (st.kind === "missing") throw new Error(`refusing: spend ledger ${path} does not exist (run \`agent-pay-qa init-ledger\`); nothing to rehash`);
+      const l = new SpendLedger(path);
+      l.pin(h); // never creates the ledger; same identity checks as a paid run
+      const r = l.rehash();
+      const m = readInitMarker(h);
+      if (!m || !m.integrity) { const at = new Date().toISOString(); writeInitMarker(h, { v: 1, ledger: path, initializedAt: m?.initializedAt ?? at, how: m?.how ?? "migrated", integrity: true, history: [...(m?.history ?? []), { at, event: "migrated" }] }); }
+      process.stderr.write(`WARNING: ${REHASH_FLAG}: the current content of ${path} is now the integrity baseline; any earlier in-place change is accepted\n`);
+      print(`integrity record ${l.integrityRecordPath} updated: ${r.lines} lines, ${r.size} bytes, sha256 ${r.sha256.slice(0, 16)}…` + (r.previous ? ` (was ${r.previous.size} bytes, sha256 ${r.previous.sha256.slice(0, 16)}…, recorded ${r.previous.updatedAt})` : " (there was no valid record)") + "\n");
+      return 0;
+    }
     if (cmd === "init-ledger") {
       const reimport = a[REIMPORT_FLAG.slice(2)] === "true";
       const r = initLedger({ home: home(), cwd: hookCwd(), startEmpty: a["start-empty"] === "true", reimport, knownRepos: knownRepos() });

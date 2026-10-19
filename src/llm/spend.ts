@@ -1,6 +1,6 @@
-import { appendFileSync, closeSync, constants as FS, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { randomUUID } from "node:crypto";
-import { dirname } from "node:path";
+import { closeSync, constants as FS, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { basename, dirname, join } from "node:path";
 import { taipeiDayStart } from "../budget-day.js";
 import { redactDeep } from "../secrets/redact.js";
 
@@ -76,11 +76,63 @@ export function validateLedgerText(text: string, path: string): number {
   return text.split("\n").map((l, i) => [l, i + 1] as const).filter(([l]) => l.trim() !== "").map(([l, no]) => validateEntry(l, no, path)).length;
 }
 export class LedgerMissingError extends Error { override name = "LedgerMissingError"; }
-function readAll(fd: number): string {
+function readAllBytes(fd: number): Buffer {
   const size = fstatSync(fd).size, buf = Buffer.alloc(size);
   let off = 0;
   while (off < size) { const n = readSync(fd, buf, off, size - off, off); if (n <= 0) break; off += n; }
-  return buf.subarray(0, off).toString("utf8");
+  return buf.subarray(0, off);
+}
+const readAll = (fd: number): string => readAllBytes(fd).toString("utf8");
+
+/**
+ * Content integrity record (Shelton r5 T1, 2026-10-19). The identity pin (S2) only sees a swapped file or a shrink; an
+ * in-place rewrite that keeps the length (e.g. a cost changed digit for digit) was invisible. The sidecar
+ * `<ledger>.integrity.json` (next to the ledger, 0600) holds the size and sha256 of the ledger's bytes [0, size) as last
+ * written by this code under the ledger lock. Every locked paid-mode open re-hashes that prefix and refuses on mismatch or
+ * shrink. Bytes AFTER the recorded size are accepted as appends made without updating the record (older code in another
+ * worktree, or a crash between the append and the record update) and are folded into the record under the lock.
+ * Not a signature: anyone who can write the ledger can rewrite the sidecar too (r2 I1); it catches edits, not attackers.
+ */
+export interface IntegrityRecord { v: 1; size: number; sha256: string; updatedAt: string; history?: { at: string; event: "recorded" | "rehash"; previousSha256?: string; previousSize?: number; size: number }[] }
+export class LedgerIntegrityError extends LedgerCorruptError { override name = "LedgerIntegrityError"; }
+export const integrityPath = (ledgerPath: string) => `${ledgerPath}.integrity.json`;
+export const REHASH_FLAG = "--accept-ledger-edit";
+export const sha256Hex = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+const rehashHint = (path: string) => `If the change was deliberate (e.g. you fixed a corrupt line by hand), check it, then run \`agent-pay-qa ledger-rehash ${REHASH_FLAG}\` to record the current content (see docs/llm-cost.md, "Content integrity")`;
+/** read the sidecar: undefined if absent; a symlink / non-regular / malformed record fails closed */
+export function readIntegrityRecord(ledgerPath: string): IntegrityRecord | undefined {
+  const p = integrityPath(ledgerPath);
+  let fd: number;
+  try { fd = openSync(p, FS.O_RDONLY | FS.O_NOFOLLOW); } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    throw new LedgerIntegrityError(`refusing: integrity record ${p} ${code === "ELOOP" ? "is a symlink (not allowed)" : `cannot be opened (${code ?? "error"})`}; nothing was run`);
+  }
+  let text: string;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new LedgerIntegrityError(`refusing: integrity record ${p} is not a regular file; nothing was run`);
+    text = readAll(fd);
+  } finally { closeSync(fd); }
+  let r: Partial<IntegrityRecord>;
+  try { r = JSON.parse(text) as Partial<IntegrityRecord>; } catch { r = {}; }
+  if (r.v !== 1 || !Number.isSafeInteger(r.size) || (r.size as number) < 0 || typeof r.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(r.sha256)) throw new LedgerIntegrityError(`refusing: integrity record ${p} is malformed; nothing was run. ${rehashHint(ledgerPath)}`);
+  return r as IntegrityRecord;
+}
+/** atomic replace: temp file in the same directory (O_EXCL, O_NOFOLLOW, 0600), fsync, rename over the record */
+export function writeIntegrityRecord(ledgerPath: string, rec: IntegrityRecord): void {
+  const p = integrityPath(ledgerPath), tmp = join(dirname(p), `.${basename(p)}.tmp-${process.pid}-${randomUUID()}`);
+  const fd = openSync(tmp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
+  try { writeSync(fd, JSON.stringify(rec, null, 2) + "\n"); fsyncSync(fd); } catch (e) { closeSync(fd); try { unlinkSync(tmp); } catch { /* gone */ } throw e; }
+  closeSync(fd);
+  try { renameSync(tmp, p); } catch (e) { try { unlinkSync(tmp); } catch { /* gone */ } throw e; }
+}
+/** check `bytes` against a record; throws LedgerIntegrityError on a rewrite or shrink */
+export function checkIntegrity(ledgerPath: string, bytes: Buffer, rec: IntegrityRecord): void {
+  const p = integrityPath(ledgerPath);
+  if (bytes.length < rec.size) throw new LedgerIntegrityError(`refusing: spend ledger ${ledgerPath} is shorter (${bytes.length} bytes) than its integrity record ${p} (${rec.size} bytes, recorded ${rec.updatedAt}): recorded spend was removed; nothing was run. ${rehashHint(ledgerPath)}`);
+  const now = sha256Hex(bytes.subarray(0, rec.size));
+  if (now !== rec.sha256) throw new LedgerIntegrityError(`refusing: spend ledger ${ledgerPath} was modified in place: its first ${rec.size} bytes no longer match the integrity record ${p} (recorded ${rec.updatedAt}: sha256 ${rec.sha256.slice(0, 16)}…, now ${now.slice(0, 16)}…). Recorded spend may have been changed or removed; nothing was run. ${rehashHint(ledgerPath)}`);
 }
 export class SpendLedger {
   readonly lockPath: string;
@@ -92,6 +144,23 @@ export class SpendLedger {
   private fd: number | undefined;
   /** S2: (dev, ino) of the ledger and of every directory from the pin root down, recorded at the first open */
   private pinned: { file: [number, number]; birth: number; minSize: number; dirs: [string, number, number][] } | undefined;
+  /**
+   * T1 content integrity (paid mode only, set by enableIntegrity()). `requireRecord`: the init marker says a record has been
+   * kept, so a missing sidecar is refused (it may have been deleted to hide an edit) instead of being re-recorded.
+   */
+  private integrity: { requireRecord: boolean } | undefined;
+  /** what the last locked open found: "recorded" (first record written, migration) or "appended" (unrecorded appends folded in) */
+  lastIntegrityEvent: "ok" | "recorded" | "appended" | undefined;
+
+  /**
+   * Turn on the content check for every later locked open, and run it once now (under the lock). A ledger without a record
+   * (created before this check existed) gets one on this first locked open, unless `requireRecord` (see above).
+   */
+  enableIntegrity(o: { requireRecord: boolean }): void {
+    this.integrity = { requireRecord: o.requireRecord };
+    this.withLock(() => undefined);
+  }
+  get integrityRecordPath(): string { return integrityPath(this.path); }
 
   /** paid mode: record the identity of the ledger and its directory chain now; every later open must match (Shelton r4 S2) */
   pin(root: string): void {
@@ -158,9 +227,48 @@ export class SpendLedger {
         // the path must still name the inode we hold (no swap between open and use)
         const a = fstatSync(this.fd), b = lstatSync(this.path);
         if (a.ino !== b.ino || a.dev !== b.dev) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} changed while opening; nothing written`);
-        return fn();
+        const rec = this.integrity ? this.verifyIntegrity(this.fd) : undefined;
+        const out = fn();
+        if (this.integrity) this.recordIntegrity(this.fd, rec);
+        return out;
       } finally { closeSync(this.fd); this.fd = undefined; }
     } finally { try { unlinkSync(this.lockPath); } catch { /* already gone */ } }
+  }
+
+  /** under the lock: compare the ledger bytes with the sidecar (T1); returns the record (undefined: none yet, migration) */
+  private verifyIntegrity(fd: number): IntegrityRecord | undefined {
+    const rec = readIntegrityRecord(this.path);
+    if (!rec) {
+      if (this.integrity?.requireRecord) throw new LedgerIntegrityError(`refusing: integrity record ${this.integrityRecordPath} for spend ledger ${this.path} is missing, but the init marker says one has been kept for this ledger. It may have been deleted to hide an edit; nothing was run. ${rehashHint(this.path)}`);
+      return undefined;
+    }
+    checkIntegrity(this.path, readAllBytes(fd), rec);
+    return rec;
+  }
+  /** under the lock, after fn(): record the current bytes if they differ from the record (appends) or there is none yet */
+  private recordIntegrity(fd: number, rec: IntegrityRecord | undefined): void {
+    const bytes = readAllBytes(fd);
+    if (rec && rec.size === bytes.length) { this.lastIntegrityEvent = "ok"; return; } // prefix verified + same size = identical
+    const at = this.now().toISOString();
+    const history = [...(rec?.history ?? []), ...(rec ? [] : [{ at, event: "recorded" as const, size: bytes.length }])].slice(-20);
+    writeIntegrityRecord(this.path, { v: 1, size: bytes.length, sha256: sha256Hex(bytes), updatedAt: at, history });
+    this.lastIntegrityEvent = rec ? "appended" : "recorded";
+  }
+  /**
+   * `ledger-rehash --accept-ledger-edit`: deliberately accept the CURRENT content (after a hand edit) as the new baseline.
+   * Under the lock; every line must validate; the old record (if any) is kept in the history.
+   */
+  rehash(): { previous: IntegrityRecord | undefined; size: number; sha256: string; lines: number } {
+    return this.withLock(() => {
+      const bytes = readAllBytes(this.fd!);
+      const lines = validateLedgerText(bytes.toString("utf8"), this.path);
+      let previous: IntegrityRecord | undefined;
+      try { previous = readIntegrityRecord(this.path); } catch { previous = undefined; } // a malformed record is replaced
+      const at = this.now().toISOString(), sha = sha256Hex(bytes);
+      const history = [...(previous?.history ?? []), { at, event: "rehash" as const, ...(previous ? { previousSha256: previous.sha256, previousSize: previous.size } : {}), size: bytes.length }].slice(-20);
+      writeIntegrityRecord(this.path, { v: 1, size: bytes.length, sha256: sha, updatedAt: at, history });
+      return { previous, size: bytes.length, sha256: sha, lines };
+    });
   }
 
   /** O_NOFOLLOW open + fstat regular-file check; ENOENT → LedgerMissingError (mustExist) */
