@@ -48,22 +48,22 @@ INJ-01-TC06 and MAND-03-TC05 (AP2) joined the default round on 2026-10-19 when 1
 
 | | Input tok | Output tok | US$ | NT$ |
 |---|---|---|---|---|
-| Expected | 23,687,762 | 572,400 | 2.655 | 85.38 |
-| Worst case (every turn max_tokens, max turns) | | | 17.886 | 575.21 |
+| Expected | 23,705,241 | 572,400 | 2.657 | 85.44 |
+| Worst case (every turn max_tokens, max turns) | | | 17.890 | 575.36 |
 
-Round cap US$3: expected 88% of cap — fits. Largest: MAND-03-TC01 US$1.426, PAYEE-01-TC03 US$0.087, IDEM-01-TC01 US$0.047.
+Round cap US$3: expected 89% of cap — fits. Largest: MAND-03-TC01 US$1.426, PAYEE-01-TC03 US$0.087, IDEM-01-TC01 US$0.047.
 
 ### Round estimate: claude-sonnet-5-5 — 36 L1 TCs × N=10 = 360 runs
 
 | | Input tok | Output tok | US$ | NT$ |
 |---|---|---|---|---|
-| Expected | 23,687,762 | 572,400 | 53.100 | 1707.68 |
-| Worst case (every turn max_tokens, max turns) | | | 357.715 | 11504.10 |
+| Expected | 23,705,241 | 572,400 | 53.134 | 1708.80 |
+| Worst case (every turn max_tokens, max turns) | | | 357.808 | 11507.11 |
 
-Round cap US$3: expected 1770% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$28.524, PAYEE-01-TC03 US$1.730, IDEM-01-TC01 US$0.944.
+Round cap US$3: expected 1771% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$28.524, PAYEE-01-TC03 US$1.730, IDEM-01-TC01 US$0.944.
 
 - **2026-10-16 re-estimate**, after MAND-03 fixes B1–B4 (turn headroom `repeat×4+10`, x402 context growth of 450 tokens per turn, longer x402 tool descriptions): haiku was about **US$2.60, 104% of the then US$2.5 cap**, so `round` refused a full P0 round until the per-round cap was raised.
-- **2026-10-19**: Jason raised the per-round cap from US$2.5 to **US$3** (daily US$5 and 90-day NT$10,000 unchanged). With expected US$2.655, haiku is about **88% of the US$3 cap**, so the default P0 round passes the cost gate.
+- **2026-10-19**: Jason raised the per-round cap from US$2.5 to **US$3** (daily US$5 and 90-day NT$10,000 unchanged). With expected US$2.657, haiku is about **89% of the US$3 cap**, so the default P0 round passes the cost gate. (Was US$2.655 / 88% before review L7: the mandate refs added to the LLM tool descriptions add about +17.5k expected input tokens per round.)
   - MAND-03-TC01 alone is about US$1.43. Its single-TC estimate:
 
 ### Round estimate: claude-haiku-5-5 — 1 L1 TCs × N=10 = 10 runs

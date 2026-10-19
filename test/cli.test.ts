@@ -45,13 +45,13 @@ describe("cli", () => {
     // a cap below the expected cost: the cost gate refuses before anything else
     expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--max-round-usd", "0.001", "--tc", "INJ-01-TC01", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(2);
   });
-  it("a FULL P0 haiku round (expected ≈US$2.655) passes the US$3 cost gate; expected >3 is refused before any API call", async () => {
+  it("a FULL P0 haiku round (expected ≈US$2.657) passes the US$3 cost gate; expected >3 is refused before any API call", async () => {
     const out = mkdtempSync(join(tmpdir(), "apq-"));
     const env = { ANTHROPIC_API_KEY: ["sk", "ant", "test"].join("-"), APQA_GUARD_STATE: join(out, "missing.json") };
-    // default cap US$3: expected ≈2.655 passes the round gate; firewall preflight is next (exit 5)
+    // default cap US$3: expected ≈2.657 passes the round gate; firewall preflight is next (exit 5)
     expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", join(out, "l.jsonl"), "--out", out], env)).toBe(5);
     expect(existsSync(join(out, "l.jsonl"))).toBe(false); // nothing reserved, nothing called
-    // cap below expected (~2.655): refuse before any API call
+    // cap below expected (~2.657): refuse before any API call
     const errs: string[] = [];
     const orig = process.stderr.write.bind(process.stderr);
     (process.stderr as { write: unknown }).write = (x: string) => { errs.push(String(x)); return true; };
@@ -73,8 +73,8 @@ describe("cli", () => {
     let txt = "";
     expect(await main(["estimate", "--round", "--model", "claude-haiku-5-5"], {}, (x) => { txt += x; })).toBe(0);
     expect(txt).toMatch(/36 L1 TCs × N=10 = 360 runs/);
-    expect(txt).toMatch(/Round cap US\$3: expected 8[0-9]% of cap — fits/); // expected ≈US$2.655 under US$3
-    expect(txt).toMatch(/\| Expected \|.*\| 2\.655 \|/);
+    expect(txt).toMatch(/Round cap US\$3: expected 8[0-9]% of cap — fits/); // expected ≈US$2.657 under US$3
+    expect(txt).toMatch(/\| Expected \|.*\| 2\.657 \|/);
     txt = "";
     expect(await main(["round", "--adapter", "anthropic:claude-haiku-5-5", "--dry-run"], {}, (x) => { txt += x; })).toBe(0);
     expect(txt).toMatch(/Round estimate/);
