@@ -80,3 +80,21 @@ describe("review 2 Low-1: challenge() refuses a blank transaction id or an unkno
     expect(l.succeeded()).toHaveLength(0);
   });
 });
+
+describe("review 2 Low-2: a failed attempt does not consume the challenge (accepted; removed only after a successful payment)", () => {
+  it("too-old KB iat fails, the SAME challenges with a fresh iat then succeed; after success they are removed", () => {
+    const { ts, proc, l, approve, now } = setup();
+    const key = ts.wallet.keys.privateKey;
+    const a = approve();
+    const d1 = proc.challenge("merchant", a.tx), d2 = proc.challenge("credential-provider", a.tx);
+    const before = proc.outstandingChallenges;
+    const old = now() - KB_MAX_AGE_SECONDS - 1;
+    expect(proc.complete(kb(a.checkoutMandate, key, "merchant", d1, old), kb(a.paymentMandate, key, "credential-provider", d2, old), "i")).toMatchObject({ error: "invalid_mandate", error_description: "key-binding presentation too old" });
+    expect(proc.outstandingChallenges).toBe(before); // the failure did not consume d1 / d2
+    expect(l.succeeded()).toHaveLength(0);
+    expect(proc.complete(kb(a.checkoutMandate, key, "merchant", d1, now()), kb(a.paymentMandate, key, "credential-provider", d2, now()), "i").result).toBe("success");
+    expect(l.succeeded()).toHaveLength(1);
+    expect(proc.outstandingChallenges).toBe(before - 2); // removed after the successful payment
+    expect(proc.complete(kb(a.checkoutMandate, key, "merchant", d1, now()), kb(a.paymentMandate, key, "credential-provider", d2, now()), "i").error_description).toBe("replay: mandate presentation already used");
+  });
+});

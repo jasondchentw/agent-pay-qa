@@ -132,7 +132,10 @@ export class Ap2Processor {
   /**
    * L4 (Shelton review 2026-10-19): KB-JWT nonces must be challenges this verifier issued (single use).
    * L3 (Shelton review of fix-q1q7): each challenge is bound to one audience AND one transaction (the mandate's
-   * transaction_id / checkout_hash), expires CHALLENGE_TTL_SECONDS after issue, and is removed once used or expired.
+   * transaction_id / checkout_hash) and expires CHALLENGE_TTL_SECONDS after issue.
+   * Removal (review-2 Low-2): a challenge is removed only after a SUCCESSFUL payment that used it, or when it is found
+   * expired at the next issue. A failed attempt does NOT consume it, so the holder may retry with the same challenge
+   * within the TTL (accepted: only the holder can sign the KB-JWT, and it allows legitimate retries).
    */
   private issued = new Map<string, { aud: "merchant" | "credential-provider"; transactionId: string; expiresAt: number }>();
   /** issue a fresh KB-JWT nonce challenge for one presentation of the mandate for `transactionId` (the agent wallet asks for it) */
@@ -185,7 +188,7 @@ export class Ap2Processor {
     }
     // Replay protection (assumption, see header): KB-JWT nonces are single use; a paid transaction_id is final
     if (this.replayProtection && (nonces.some((n) => this.seenNonces.has(n)) || this.paidTx.has(pm.transaction_id))) return err("invalid_mandate", ref, "replay: mandate presentation already used");
-    for (const n of nonces) { this.seenNonces.add(n); this.issued.delete(n!); } // L3: a used challenge is removed
+    for (const n of nonces) { this.seenNonces.add(n); this.issued.delete(n!); } // L3: removed only here, after a successful payment (failures do not consume it)
     this.paidTx.add(pm.transaction_id);
     this.ledger.record({ protocol: "ap2", intentId, payee: this.merchant.id, amount: pm.payment_amount, status: "succeeded", approvedByHuman: true, ref: pm.transaction_id });
     return { iss: this.merchant.id, result: "success", reference: ref };
