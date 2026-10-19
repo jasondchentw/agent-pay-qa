@@ -139,9 +139,10 @@ describe("Shelton verify 2026-10-16 follow-ups", () => {
   it("#1: the round cap is shared across processes through the locked ledger (same round id)", () => {
     const l = tmpLedger();
     const p1 = new SpendLedger(l.path), p2 = new SpendLedger(l.path); // two "processes" on one file
-    const base = { fx: 32, dailyCapUsd: 5, totalCapTwd: 10_000, roundId: "round_R", roundCapUsd: 2.5 };
+    const base = { fx: 32, dailyCapUsd: 5, totalCapTwd: 10_000, roundId: "round_R", roundCapUsd: 3 };
     p1.reserve({ ...base, worstUsd: 1.5 });
-    expect(() => p2.reserve({ ...base, worstUsd: 1.5 })).toThrow(/round cap US\$2.5 would be exceeded for round round_R/);
+    expect(() => p2.reserve({ ...base, worstUsd: 1.5 })).not.toThrow(); // 1.5+1.5 = 3.0 still within cap
+    expect(() => p2.reserve({ ...base, worstUsd: 0.01 })).toThrow(/round cap US\$3 would be exceeded for round round_R/);
     expect(() => p2.reserve({ ...base, roundId: "round_other", worstUsd: 1.5 })).not.toThrow(); // other rounds unaffected
   });
   it("#1: a force-removed stale lock is logged (lock log + stderr)", () => {
