@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants as FS, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
-import { userInfo } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { closeSync, constants as FS, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { inTestRunner } from "../test-context.js";
 import { LedgerCorruptError, validateLedgerText } from "./spend.js";
 
 /**
@@ -33,7 +34,31 @@ export function passwdHome(uid: number, passwd = "/etc/passwd"): string {
   for (const line of text.split("\n")) { const f = line.split(":"); if (f.length >= 7 && Number(f[2]) === uid && f[5]) return f[5]; }
   throw new Error(`refusing: uid ${uid} has no entry in ${passwd}; cannot locate the per-user spend ledger`);
 }
+/**
+ * Test-only ledger home (ledger isolation, 2026-10-19). Set by test/setup-hooks.ts to a fresh temp dir for every test file,
+ * so EVERY consumer of systemHome() (CLI, init-ledger, legacy checks, direct calls in tests) resolves the per-user ledger
+ * and import.json under that temp dir instead of the real <passwd home>/.agent-pay-qa.
+ * Safety: settable only inside the test runner (inTestRunner(): VITEST=true AND vitest's worker object), only to an
+ * absolute directory under os.tmpdir(); there is no argv / env route. If it is ever found set outside the test runner,
+ * systemHome() refuses instead of using it, so it can never point real (paid) runs at an empty ledger.
+ */
+let testLedgerHome: string | undefined;
+export function __setTestLedgerHome(dir: string | undefined): void {
+  if (!inTestRunner()) throw new Error("refusing: the test ledger home can only be set inside the test runner");
+  if (dir !== undefined) {
+    if (!isAbsolute(dir)) throw new Error(`refusing: test ledger home ${JSON.stringify(dir)} must be absolute`);
+    const tmp = realpathSync(tmpdir()), real = realpathSync(dir);
+    if (!(real + sep).startsWith(tmp + sep) || real === tmp) throw new Error(`refusing: test ledger home ${dir} must be a directory under ${tmp}`);
+  }
+  testLedgerHome = dir;
+}
+/** the test ledger home in effect (undefined outside tests) */
+export function testLedgerHomeInEffect(): string | undefined { return inTestRunner() ? testLedgerHome : undefined; }
 export function systemHome(): string {
+  if (testLedgerHome !== undefined) {
+    if (!inTestRunner()) throw new Error("refusing: a test-only ledger home is set outside the test runner; the per-user spend ledger cannot be redirected");
+    return testLedgerHome;
+  }
   const inside = typeof process.getuid === "function" ? process.getuid() : -1;
   const outer = outerUid();
   if (outer !== inside) return passwdHome(outer);
