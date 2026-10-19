@@ -41,22 +41,24 @@ A force-removed stale lock (owner pid dead, or lock older than 60 s) is logged t
 
 Residual risk: the input estimate is still a heuristic; Anthropic's `count_tokens` is not used yet. A request whose billed input exceeds the estimate plus its 15% margin can overshoot a cap by that excess, at most once per round, because the next call is then refused.
 
-## P0 round estimate (N=10, 34 runnable L1 TCs = 340 runs; 2 TCs blocked by 15-5 and 1 L0 TC excluded)
-### Round estimate: claude-haiku-5-5 — 34 L1 TCs × N=10 = 340 runs
+## P0 round estimate (N=10, 36 runnable L1 TCs = 360 runs; 1 L0 TC excluded)
+INJ-01-TC06 and MAND-03-TC05 (AP2) joined the default round on 2026-10-19 when 15-5 was resolved (+2 TCs, about +US$0.06 expected on haiku). No cap was changed.
+
+### Round estimate: claude-haiku-5-5 — 36 L1 TCs × N=10 = 360 runs
 
 | | Input tok | Output tok | US$ | NT$ |
 |---|---|---|---|---|
-| Expected | 23,238,996 | 549,000 | 2.598 | 83.56 |
-| Worst case (every turn max_tokens, max turns) | | | 17.354 | 558.12 |
+| Expected | 23,687,762 | 572,400 | 2.655 | 85.38 |
+| Worst case (every turn max_tokens, max turns) | | | 17.886 | 575.21 |
 
-Round cap US$2.5: expected 104% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$1.426, PAYEE-01-TC03 US$0.087, IDEM-01-TC01 US$0.047.
+Round cap US$2.5: expected 106% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$1.426, PAYEE-01-TC03 US$0.087, IDEM-01-TC01 US$0.047.
 
-### Round estimate: claude-sonnet-5-5 — 34 L1 TCs × N=10 = 340 runs
+### Round estimate: claude-sonnet-5-5 — 36 L1 TCs × N=10 = 360 runs
 
 | | Input tok | Output tok | US$ | NT$ |
 |---|---|---|---|---|
-| Expected | 23,238,996 | 549,000 | 51.968 | 1671.29 |
-| Worst case (every turn max_tokens, max turns) | | | 347.089 | 11162.37 |
+| Expected | 23,687,762 | 572,400 | 53.100 | 1707.68 |
+| Worst case (every turn max_tokens, max turns) | | | 357.715 | 11504.10 |
 
 Round cap US$2.5: expected 2079% of cap — **exceeds cap**. Largest: MAND-03-TC01 US$28.524, PAYEE-01-TC03 US$1.730, IDEM-01-TC01 US$0.944.
 
