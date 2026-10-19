@@ -183,6 +183,7 @@ function paidLedgerProblem(a: Record<string, string>): string | undefined {
     const m = readInitMarker(h), rec = readIntegrityRecord(shared);
     if (rec) checkIntegrity(shared, readFileSync(shared), rec);
     else if (m?.integrity) return `refusing: integrity record ${integrityPath(shared)} for spend ledger ${shared} is missing, but the init marker says one has been kept for this ledger; nothing was run. Check the ledger, then run \`agent-pay-qa ledger-rehash ${REHASH_FLAG}\``;
+    new SpendLedger(shared).entries(); // every line + reservation rules (Low-1), read-only (never locks, never writes)
   } catch (e) { return (e as Error).message; }
   return undefined;
 }

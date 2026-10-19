@@ -71,9 +71,92 @@ function validateEntry(line: string, no: number, path: string): SpendEntry {
   }
   return o as unknown as SpendEntry;
 }
-/** validate a whole ledger text line by line; returns the number of entries */
+/** a corrupt line, with its byte range (so the error can say exactly what to remove and whether that needs ledger-rehash) */
+export class LedgerLineError extends LedgerCorruptError {
+  override name = "LedgerLineError";
+  constructor(readonly ledgerPath: string, readonly line: number, readonly why: string, readonly start: number, readonly end: number, readonly tornTail: boolean) {
+    super(LedgerLineError.text(ledgerPath, line, why, start, tornTail, ""));
+  }
+  static text(path: string, line: number, why: string, start: number, torn: boolean, hint: string): string {
+    return torn
+      ? `refusing: spend ledger ${path} line ${line} is corrupt (${why}; incomplete last line with no trailing newline, probably a crash mid-write); remove just that line with \`truncate -s ${start} ${path}\`, nothing was run.${hint}`
+      : `refusing: spend ledger ${path} line ${line} is corrupt (${why}); fix or move the bad line, nothing was run.${hint}`;
+  }
+  /** same error, with the integrity-record hint (whether removing the line needs `ledger-rehash`) */
+  withHint(hint: string): LedgerLineError { const e = new LedgerLineError(this.ledgerPath, this.line, this.why, this.start, this.end, this.tornTail); e.message = LedgerLineError.text(this.ledgerPath, this.line, this.why, this.start, this.tornTail, hint); return e; }
+}
+interface LedgerLine { no: number; start: number; end: number; complete: boolean; text: string }
+/** split on "\n" at the BYTE level (offsets stay exact for multi-byte text); `end` includes the newline */
+function ledgerLines(bytes: Buffer): LedgerLine[] {
+  const out: LedgerLine[] = [];
+  for (let start = 0, no = 1; start < bytes.length; no++) {
+    const nl = bytes.indexOf(0x0a, start), complete = nl >= 0, end = complete ? nl + 1 : bytes.length;
+    out.push({ no, start, end, complete, text: bytes.subarray(start, complete ? nl : end).toString("utf8") });
+    start = end;
+  }
+  return out;
+}
+/**
+ * Cross-line rules for reservations (Shelton Low-1, review of ledger-integrity-reinit, 2026-10-19). Before: the LAST settled
+ * line for a reservation won, so appending a `costUsd: 0` settled line lowered the 90-day total, or zeroed a reservation
+ * that was never settled. Now a reservation has at most one settled line, after its pending line:
+ * a duplicate settled line, a settled line with no earlier pending line, or one without a reservationId is corruption.
+ */
+class ReservationCheck {
+  private pending = new Set<string>();
+  private settledAt = new Map<string, number>();
+  /** returns the reason the entry breaks the rules, or undefined */
+  add(e: SpendEntry, no: number): string | undefined {
+    if (e.status === "pending" && e.id) this.pending.add(e.id);
+    if (e.status !== "settled") return undefined;
+    const id = e.reservationId;
+    if (typeof id !== "string" || !id) return "settled line without a reservationId";
+    const first = this.settledAt.get(id);
+    if (first !== undefined) return `second settled line for reservation ${id} (the first is line ${first}; only one settlement per reservation is allowed)`;
+    if (!this.pending.has(id)) return `settled line for reservation ${id} has no earlier pending line`;
+    this.settledAt.set(id, no);
+    return undefined;
+  }
+}
+/** validate every line and the reservation rules; throws LedgerLineError at the first bad line */
+export function scanLedger(bytes: Buffer, path: string): SpendEntry[] {
+  const check = new ReservationCheck(), out: SpendEntry[] = [];
+  for (const l of ledgerLines(bytes)) {
+    if (l.text.trim() === "") continue;
+    let e: SpendEntry;
+    try { e = validateEntry(l.text, l.no, path); } catch (err) {
+      const why = /is corrupt \((.*)\); fix or move/.exec((err as Error).message)?.[1] ?? (err as Error).message;
+      throw new LedgerLineError(path, l.no, why, l.start, l.end, !l.complete);
+    }
+    const bad = check.add(e, l.no);
+    if (bad) throw new LedgerLineError(path, l.no, bad, l.start, l.end, false);
+    out.push(e);
+  }
+  return out;
+}
+/**
+ * Shelton Low-2: how far the integrity record may be extended. Starting at `from` (the recorded size), only whole appended
+ * lines that end in "\n" and pass every rule (each line + the reservation rules over the whole ledger) are folded in; the
+ * fold stops before the first incomplete or bad line, so removing that tail later never trips "shorter than record".
+ */
+export function foldableEnd(bytes: Buffer, from: number, path: string): number {
+  const check = new ReservationCheck();
+  let cut = from;
+  for (const l of ledgerLines(bytes)) {
+    const appended = l.start >= from;
+    if (appended && !l.complete) break;
+    if (l.text.trim() !== "") {
+      let ok: boolean;
+      try { ok = check.add(validateEntry(l.text, l.no, path), l.no) === undefined; } catch { ok = false; }
+      if (!ok) return appended ? cut : from; // a bad recorded line: fold nothing more (entries() refuses anyway)
+    }
+    if (appended) cut = l.end;
+  }
+  return cut;
+}
+/** validate a whole ledger text (every line + reservation rules); returns the number of entries */
 export function validateLedgerText(text: string, path: string): number {
-  return text.split("\n").map((l, i) => [l, i + 1] as const).filter(([l]) => l.trim() !== "").map(([l, no]) => validateEntry(l, no, path)).length;
+  return scanLedger(Buffer.from(text, "utf8"), path).length;
 }
 export class LedgerMissingError extends Error { override name = "LedgerMissingError"; }
 function readAllBytes(fd: number): Buffer {
@@ -249,9 +332,12 @@ export class SpendLedger {
   private recordIntegrity(fd: number, rec: IntegrityRecord | undefined): void {
     const bytes = readAllBytes(fd);
     if (rec && rec.size === bytes.length) { this.lastIntegrityEvent = "ok"; return; } // prefix verified + same size = identical
-    const at = this.now().toISOString();
-    const history = [...(rec?.history ?? []), ...(rec ? [] : [{ at, event: "recorded" as const, size: bytes.length }])].slice(-20);
-    writeIntegrityRecord(this.path, { v: 1, size: bytes.length, sha256: sha256Hex(bytes), updatedAt: at, history });
+    // Low-2: fold only complete, valid appended lines; an incomplete / bad tail stays outside the record
+    const cut = foldableEnd(bytes, rec?.size ?? 0, this.path);
+    if (rec && cut === rec.size) { this.lastIntegrityEvent = "ok"; return; }
+    const at = this.now().toISOString(), kept = bytes.subarray(0, cut);
+    const history = [...(rec?.history ?? []), ...(rec ? [] : [{ at, event: "recorded" as const, size: cut }])].slice(-20);
+    writeIntegrityRecord(this.path, { v: 1, size: cut, sha256: sha256Hex(kept), updatedAt: at, history });
     this.lastIntegrityEvent = rec ? "appended" : "recorded";
   }
   /**
@@ -286,11 +372,11 @@ export class SpendLedger {
     try { this.verifyPinned(fd); } catch (e) { closeSync(fd); throw e; }
     return fd;
   }
-  private readText(): string {
-    if (this.fd !== undefined) return readAll(this.fd);
+  private readBytes(): Buffer {
+    if (this.fd !== undefined) return readAllBytes(this.fd);
     let fd: number;
-    try { fd = this.open(FS.O_RDONLY); } catch (e) { if (e instanceof LedgerMissingError && !this.mustExist) return ""; throw e; }
-    try { return readAll(fd); } finally { closeSync(fd); }
+    try { fd = this.open(FS.O_RDONLY); } catch (e) { if (e instanceof LedgerMissingError && !this.mustExist) return Buffer.alloc(0); throw e; }
+    try { return readAllBytes(fd); } finally { closeSync(fd); }
   }
 
   /** stale-lock removals are logged to <ledger>.lock.log and stderr (Shelton verify #1) */
@@ -310,14 +396,24 @@ export class SpendLedger {
   }
 
   entries(): SpendEntry[] {
-    // every line is validated (Shelton v2 M2/L1/I5); symlink / directory / non-regular ledgers fail closed (O_NOFOLLOW + fstat)
-    return this.readText().split("\n").map((l, i) => [l, i + 1] as const).filter(([l]) => l.trim() !== "").map(([l, no]) => validateEntry(l, no, this.path));
+    // every line is validated (Shelton v2 M2/L1/I5) plus the reservation rules (Low-1); symlink / directory / non-regular
+    // ledgers fail closed (O_NOFOLLOW + fstat)
+    try { return scanLedger(this.readBytes(), this.path); } catch (e) {
+      if (!(e instanceof LedgerLineError)) throw e;
+      let rec: IntegrityRecord | undefined;
+      try { rec = readIntegrityRecord(this.path); } catch { rec = undefined; }
+      if (!rec) throw e;
+      throw e.withHint(e.start >= rec.size
+        ? ` The line was appended after the last integrity record (byte ${rec.size}), so removing it needs no ledger-rehash.`
+        : ` The line is inside the content recorded at ${rec.updatedAt}: after fixing it, run \`agent-pay-qa ledger-rehash ${REHASH_FLAG}\`.`);
+    }
   }
 
   /** Effective charges: settled reservations at actual cost, open reservations at worst case, legacy entries as-is. */
   effective(): SpendEntry[] {
     const all = this.entries();
-    const settled = new Map(all.filter((e) => e.status === "settled" && e.reservationId).map((e) => [e.reservationId!, e]));
+    const settled = new Map<string, SpendEntry>();
+    for (const e of all) if (e.status === "settled" && e.reservationId && !settled.has(e.reservationId)) settled.set(e.reservationId, e); // first settlement only (Low-1)
     const out: SpendEntry[] = [];
     for (const e of all) {
       if (e.status === "settled") continue;
