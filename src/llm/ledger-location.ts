@@ -14,7 +14,31 @@ import { LedgerCorruptError, validateLedgerText } from "./spend.js";
 export const LEGACY_REL = join(".agent-pay-qa", "spend-ledger.jsonl");
 export const USER_DIR = ".agent-pay-qa";
 export const KNOWN_REPOS = ["/workspace/agent-pay-qa"];
-export const systemHome = () => userInfo().homedir;
+/**
+ * Real (outer) OS user (Shelton r4 S1): paid runs execute in scripts/sandbox.sh (`unshare --user --map-root-user`), where
+ * os.userInfo() is root:/root. Inside a user namespace /proc/self/uid_map gives the outer uid; its home comes from
+ * /etc/passwd. Outside a namespace (identity map) os.userInfo() (getpwuid) is used. Never $HOME.
+ */
+export function outerUid(uidMap = "/proc/self/uid_map", inside = typeof process.getuid === "function" ? process.getuid() : -1): number {
+  let text: string;
+  try { text = readFileSync(uidMap, "utf8"); } catch { return inside; }
+  const rows = text.trim().split("\n").map((l) => l.trim().split(/\s+/).map(Number)).filter((r) => r.length === 3 && r.every(Number.isFinite));
+  if (rows.length === 1 && rows[0]![0] === 0 && rows[0]![1] === 0 && rows[0]![2] === 4294967295) return inside; // initial namespace
+  for (const [ins, out, n] of rows as [number, number, number][]) if (inside >= ins && inside < ins + n) return out + (inside - ins);
+  throw new Error(`refusing: cannot map uid ${inside} to the outer user via ${uidMap}`);
+}
+export function passwdHome(uid: number, passwd = "/etc/passwd"): string {
+  let text: string;
+  try { text = readFileSync(passwd, "utf8"); } catch (e) { throw new Error(`refusing: cannot read ${passwd} to find the home of uid ${uid} (${(e as NodeJS.ErrnoException).code ?? "error"})`); }
+  for (const line of text.split("\n")) { const f = line.split(":"); if (f.length >= 7 && Number(f[2]) === uid && f[5]) return f[5]; }
+  throw new Error(`refusing: uid ${uid} has no entry in ${passwd}; cannot locate the per-user spend ledger`);
+}
+export function systemHome(): string {
+  const inside = typeof process.getuid === "function" ? process.getuid() : -1;
+  const outer = outerUid();
+  if (outer !== inside) return passwdHome(outer);
+  try { return userInfo().homedir; } catch (e) { throw new Error(`refusing: cannot look up the home of uid ${inside} from the system account database (${(e as Error).message}); cannot locate the per-user spend ledger`); }
+}
 export const userLedgerPath = (home: string) => join(home, USER_DIR, "spend-ledger.jsonl");
 export const importMetaPath = (home: string) => join(home, USER_DIR, "import.json");
 
@@ -50,10 +74,11 @@ export function secureLedgerState(home: string, path: string): { kind: "missing"
     if (uid() >= 0 && st.uid !== uid()) return { kind: "bad", why: `${cur} is not owned by uid ${uid()}` };
     if (!last) {
       if (!st.isDirectory()) return { kind: "bad", why: `${cur} is not a directory` };
-      if (i >= 0 && (st.mode & 0o022)) return { kind: "bad", why: `${cur} is group/other-writable` };
+      if (st.mode & 0o022) return { kind: "bad", why: `${cur} is group/other-writable` };
     } else {
       if (st.isDirectory()) return { kind: "bad", why: `${cur} is a directory, not a file` };
       if (!st.isFile()) return { kind: "bad", why: `${cur} is not a regular file` };
+      if (st.mode & 0o077) return { kind: "bad", why: `${cur} has mode ${(st.mode & 0o777).toString(8)} (must be 0600)` };
     }
   }
   return { kind: "file" };
@@ -70,7 +95,7 @@ export function legacyLedgers(cwd: string, knownRepos = KNOWN_REPOS): string[] {
   return [...roots].map((r) => join(r, LEGACY_REL)).filter((p) => plainFileState(p) !== "missing");
 }
 
-export interface ImportMeta { importedAt: string; sources: { path: string; lines: number; sha256: string }[]; startedEmpty: boolean }
+export interface ImportMeta { importedAt: string; sources: { path: string; lines: number; size: number; sha256: string }[]; startedEmpty: boolean; history?: { importedAt: string; reimport: boolean }[] }
 export interface InitResult { path: string; meta: ImportMeta; identicalDuplicates: string[] }
 const sha = (t: string) => createHash("sha256").update(t).digest("hex");
 
@@ -87,16 +112,26 @@ function writeExclusive(path: string, text: string): void {
  * legacy files are only read). Refuses if the ledger exists, if a legacy ledger is a symlink / not a regular file / corrupt,
  * if several legacy ledgers differ, if none is found without --start-empty, or if one is found with --start-empty.
  */
-export function initLedger(o: { home: string; cwd: string; startEmpty: boolean; knownRepos?: string[]; now?: () => Date }): InitResult {
+export const REIMPORT_FLAG = "--reimport-i-understand-spend-reset";
+export function initLedger(o: { home: string; cwd: string; startEmpty: boolean; reimport?: boolean; knownRepos?: string[]; now?: () => Date }): InitResult {
   const path = userLedgerPath(o.home);
   const st = secureLedgerState(o.home, path);
   if (st.kind === "file") throw new Error(`refusing: spend ledger ${path} already exists; init-ledger never overwrites it`);
   if (st.kind === "bad") throw new Error(`refusing: spend ledger ${path}: ${st.why}`);
+  // S5: the ledger directory already exists (a ledger or import record was there and got deleted): re-initialising would
+  // replace the newer history with the legacy snapshot / nothing. Only with the explicit flag, and loudly.
+  const dir = join(o.home, USER_DIR);
+  let previous: ImportMeta["history"] = [];
+  if (plainFileState(dir) !== "missing") {
+    try { const m = JSON.parse(readFileSync(importMetaPath(o.home), "utf8")) as ImportMeta; previous = [...(m.history ?? []), { importedAt: m.importedAt, reimport: false }]; } catch { /* record gone too */ }
+    if (!o.reimport) throw new Error(`refusing: ${dir} already exists (a previous ledger${previous.length ? ` imported at ${previous.map((h) => h.importedAt).join(", ")}` : ""} was deleted?). Re-initialising would RESET recorded spend to the legacy snapshot or to zero. If you really mean it, run \`agent-pay-qa init-ledger ${REIMPORT_FLAG}\` (see docs/llm-cost.md)`);
+    for (const f of [importMetaPath(o.home)]) if (plainFileState(f) !== "missing") throw new Error(`refusing: ${f} still exists; move it away by hand before re-importing`);
+  }
   const legacy = legacyLedgers(o.cwd, o.knownRepos).map((p) => {
     const s = plainFileState(p);
     if (s !== "file") throw new LedgerCorruptError(`refusing: legacy spend ledger ${p} ${s}; not imported`);
     const text = readFileSync(p, "utf8");
-    return { path: p, text, lines: validateLedgerText(text, p), sha256: sha(text) };
+    return { path: p, text, lines: validateLedgerText(text, p), size: Buffer.byteLength(text), sha256: sha(text) };
   });
   if (legacy.length === 0 && !o.startEmpty) throw new Error("refusing: no legacy spend ledger found (searched the worktrees of " + [...(o.knownRepos ?? KNOWN_REPOS), o.cwd].join(", ") + "). If you are sure no LLM spend was ever recorded for this user, run `agent-pay-qa init-ledger --start-empty`");
   if (legacy.length > 0 && o.startEmpty) throw new Error(`refusing: --start-empty given but legacy spend ledger(s) exist (${legacy.map((l) => l.path).join(", ")}); run init-ledger without --start-empty to import them`);
@@ -106,7 +141,7 @@ export function initLedger(o: { home: string; cwd: string; startEmpty: boolean; 
   mkdirSecure(join(o.home, USER_DIR));
   const again = secureLedgerState(o.home, path); // re-check the directory we may have just created
   if (again.kind === "bad") throw new Error(`refusing: spend ledger ${path}: ${again.why}`);
-  const meta: ImportMeta = { importedAt: (o.now ?? (() => new Date()))().toISOString(), sources: legacy.map((l) => ({ path: l.path, lines: l.lines, sha256: l.sha256 })), startedEmpty: !src };
+  const meta: ImportMeta = { importedAt: (o.now ?? (() => new Date()))().toISOString(), sources: legacy.map((l) => ({ path: l.path, lines: l.lines, size: l.size, sha256: l.sha256 })), startedEmpty: !src, history: [...(previous ?? []), ...(o.reimport ? [{ importedAt: "(this import)", reimport: true }] : [])] };
   writeExclusive(path, src ? src.text : ""); // byte for byte (no newline added; later appends add a separator if needed)
   writeExclusive(importMetaPath(o.home), JSON.stringify(meta, null, 2) + "\n");
   return { path, meta, identicalDuplicates: legacy.filter((l) => src && l !== src && l.sha256 === src.sha256).map((l) => l.path) };
@@ -116,20 +151,25 @@ export function initLedger(o: { home: string; cwd: string; startEmpty: boolean; 
  * R4: old code in other worktrees still writes legacy ledgers. A paid run refuses if a legacy ledger was never imported
  * (and is non-empty), or has a line newer than the import time, so spend recorded there cannot be hidden.
  */
-export function legacyProblems(home: string, cwd: string, knownRepos = KNOWN_REPOS): string[] {
-  let meta: ImportMeta | undefined;
-  try { meta = JSON.parse(readFileSync(importMetaPath(home), "utf8")) as ImportMeta; } catch { /* checked below */ }
+export function legacyProblems(home: string, cwd: string, knownRepos = KNOWN_REPOS, now = new Date()): string[] {
+  const mp = importMetaPath(home);
+  const st = secureLedgerState(home, mp); // S4: no symlink, regular file, owner, 0600, secure dir chain
+  if (st.kind === "missing") return [`import record ${mp} is missing`];
+  if (st.kind === "bad") return [`import record ${mp}: ${st.why}`];
+  let meta: ImportMeta;
+  try { meta = JSON.parse(readFileSync(mp, "utf8")) as ImportMeta; } catch { return [`import record ${mp} is unreadable`]; }
+  const t0 = Date.parse(meta.importedAt);
+  if (!Number.isFinite(t0) || !Array.isArray(meta.sources)) return [`import record ${mp} is malformed`];
+  if (t0 > now.getTime() + 60_000) return [`import record ${mp} has importedAt ${meta.importedAt} in the future`];
   const out: string[] = [];
-  const t0 = meta ? Date.parse(meta.importedAt) : NaN;
-  if (!meta || !Number.isFinite(t0)) return [`import record ${importMetaPath(home)} is missing or unreadable`];
   for (const p of legacyLedgers(cwd, knownRepos)) {
     const s = plainFileState(p);
     if (s !== "file") { out.push(`legacy ledger ${p} ${s}`); continue; }
     const text = readFileSync(p, "utf8");
-    const imported = meta.sources.some((x) => resolve(x.path) === resolve(p));
-    const newer = text.split("\n").filter((l) => l.trim()).some((l) => { try { return Date.parse((JSON.parse(l) as { ts?: string }).ts ?? "") > t0; } catch { return true; } });
-    if (newer) out.push(`legacy ledger ${p} has spend recorded after the import at ${meta.importedAt}`);
-    else if (!imported && text.trim()) out.push(`legacy ledger ${p} was never imported`);
+    const rec = meta.sources.find((x) => resolve(x.path) === resolve(p));
+    if (rec) {
+      if (Buffer.byteLength(text) !== rec.size || sha(text) !== rec.sha256) out.push(`legacy ledger ${p} changed after the import at ${meta.importedAt} (size/sha256 differ)`);
+    } else if (text.trim()) out.push(`legacy ledger ${p} was never imported`);
   }
   return out;
 }

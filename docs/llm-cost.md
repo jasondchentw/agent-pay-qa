@@ -21,7 +21,11 @@ Race (L1, documented, not fixed): the pre-check is a read, not a reservation, so
 - Defense in depth: `SpendLedger.reserve()` (worst case, fx, every cap), `RoundBudget` and `DailyLlmCap` throw on NaN/Infinity/≤0, because `x > NaN` is always false and would silently disable a cap.
 - A corrupt spend ledger fails closed: the pre-check, dry-run and every `reserve()` refuse (exit 2). **Every line** is validated (Shelton v2 M2/L1/I5): valid JSON object, parseable `ts`, `kind` exactly `llm` or `other`, `costTwd` (and `costUsd` if present) finite and ≥ 0, `fx` (if present) finite and > 0. The error names the line number. A negative line can no longer lower today's spend, and a bad `ts` or `KIND` can no longer hide a line.
 - **Exchange rate (Shelton v2 M1):** the 90-day NT$ cap and the NT$ value booked for every reservation always use the fixed `DEFAULT_USD_TWD` (32.16, src/llm/pricing.ts), never `--fx`. `--fx` only changes the NT$ shown in estimates and must be 20–50 (else exit 2); `reserve()` also refuses a booking rate outside 20–50.
-- **One spend ledger per OS user (Shelton v2 L2, r2 N1/N3/N4, r3 R1–R4):** every paid run (real-LLM `round` with at least one L1 TC, or real-LLM `run`; not `--dry-run`) uses **`~/.agent-pay-qa/spend-ledger.jsonl`**. `~` is the home directory from the system account (`os.userInfo()` / getpwuid), not `$HOME`; on this box that is `/home/box/.agent-pay-qa/spend-ledger.jsonl`.
+- **One spend ledger per OS user (Shelton v2 L2, r2 N1/N3/N4, r3 R1–R4, r4 S1–S5):** every paid run (real-LLM `round` with at least one L1 TC, or real-LLM `run`; not `--dry-run`) uses **`~/.agent-pay-qa/spend-ledger.jsonl`**; on this box that is `/home/box/.agent-pay-qa/spend-ledger.jsonl`.
+  - **Whose home (r4 S1):** `~` is the home of the *real* (outer) user, never `$HOME`. Outside a user namespace it comes from `os.userInfo()` (getpwuid). Inside `scripts/sandbox.sh` (`unshare --user --map-root-user`) the process is root:/root, so the outer uid is read from `/proc/self/uid_map` and its home from `/etc/passwd`. Ownership checks compare against the uid as seen inside the namespace, where the real user's files appear as uid 0.
+  - **Why not `--map-current-user`:** `sandbox.sh` was kept unchanged on purpose. Running as a mapped non-root user drops the namespace capabilities on exec, so `ip link set lo up` and the rest of the sandbox setup would need extra `--keep-caps` handling. Reading `uid_map` changes nothing about the sandbox's protections.
+  - A failure to look up the user gives a clean "cannot locate the per-user spend ledger" error.
+  - A test runs the built CLI with no test hooks under `unshare --user --map-root-user --mount --net`, with throwaway folders bind-mounted over the real home and over the legacy-ledger folder. It covers `init-ledger`, a paid dry-run, and a paid run that stops at the firewall check.
   - The location does not depend on git, so every worktree, clone, nested `git init` and `GIT_DIR` setting uses the same file. The remaining git calls (to find legacy ledgers) run with every `GIT_*` variable removed.
   - A paid run is refused (exit 2) when:
     - `--spend-ledger` names another path
@@ -29,6 +33,8 @@ Race (L1, documented, not fixed): the pre-check is a read, not a reservation, so
     - the ledger is a directory or not a regular file
     - the ledger does not exist. The message points to `init-ledger` and names any legacy ledger it found.
     - a legacy ledger has spend that was not imported (see R4 below)
+  - **Modes (r4 S3):** the home and every directory below it must not be group/other-writable; the ledger and `import.json` must be mode 0600 (no group/other bits) and owned by you.
+  - **Identity pinning (r4 S2):** when a paid run starts, the ledger's dev, inode and birth time are recorded, together with the dev and inode of every directory from the home down. Every later open, including each `reserve()`, must match, and the file may only grow (append-only). A swap to a new empty file or a symlinked directory is refused.
   - **During the run (R3):** the ledger is never created or re-created, and its directory is never created. Every open uses `O_NOFOLLOW` plus an `fstat` regular-file check. Inside the lock, the reads, the cap checks and the write all go through one file descriptor whose inode must match the path. A ledger deleted or swapped mid-run makes `reserve()` refuse.
   - L0-only selections never need the ledger. `--dry-run` prints "A real run would be refused: …" with the same reason. `--spend-ledger` still works for scripted runs, dry-runs and `estimate`.
 - **`agent-pay-qa init-ledger [--start-empty]`** creates the per-user ledger (directory 0700, file 0600, owner checked, exclusive create). It **never resets history**:
@@ -37,11 +43,15 @@ Race (L1, documented, not fixed): the pre-check is a read, not a reservation, so
   - **Duplicates:** identical copies are imported once. Differing, corrupt or symlinked legacy ledgers are refused with nothing written.
   - **Empty start:** if no legacy ledger is found, it refuses unless you pass `--start-empty`. `--start-empty` is refused when a legacy ledger exists.
   - **Existing ledger:** it refuses if the per-user ledger already exists.
-  - **Import record:** it writes `~/.agent-pay-qa/import.json` with the import time and the sources' sha256.
-- **Old code in other worktrees (R4):** worktrees still on older commits keep writing their own legacy ledger. A paid run on this code refuses if:
-  - any known legacy ledger has a line newer than the import time, or
-  - a non-empty legacy ledger was never imported, or
-  - the import record is missing.
+  - **Import record:** it writes `~/.agent-pay-qa/import.json` (0600) with the import time and each source's path, size and sha256.
+  - **Re-initialising (r4 S5):** if `~/.agent-pay-qa` already exists (a ledger was there and got deleted), `init-ledger` refuses unless you pass `--reimport-i-understand-spend-reset`. With that flag it re-imports the legacy snapshot (or `--start-empty`) and prints a loud WARNING. An `import.json` that is still present must be moved away by hand first.
+  - **Inherent limitation:** anyone who can delete files in your home can reset the recorded spend. Deleting the ledger and re-running `init-ledger` with the flag replaces newer history with the legacy snapshot. The caps protect against mistakes and bypass-by-flag, not against a user deliberately editing their own files.
+- **Old code in other worktrees (R4, r4 S4):** worktrees still on older commits keep writing their own legacy ledger. A paid run on this code refuses if:
+  - any known legacy ledger's size or sha256 differs from the import record, so any change after the import counts, including back-dated lines
+  - a non-empty legacy ledger was never imported
+  - the import record is missing, not a 0600 regular file, malformed, or has `importedAt` in the future
+- **Legacy locations scanned (r4 I1):** `.agent-pay-qa/spend-ledger.jsonl` in every worktree of `/workspace/agent-pay-qa`, in every worktree of the repo containing the current directory, and in the current directory. Other clones or export folders, other OS users and other containers are **not** scanned and have their own ledger; that is an inherent limit.
+- `lock.log` is opened without following symlinks and is only appended to if it is a regular file (r4 I2).
 
   The error names the path. **Do not run paid rounds from old worktrees** after `init-ledger`; reconcile such spend by hand.
 - Ledger integrity relies on file permissions: the ledger is not signed, so anyone who can edit it can also delete lines (Shelton r2 I1). Per-line validation catches malformed lines, not deliberate edits.

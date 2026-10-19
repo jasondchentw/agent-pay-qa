@@ -148,9 +148,9 @@ describe("R4: legacy ledgers written by old code after the import are detected",
     expect((await run([...LLM_ROUND, "--tc", "INJ-01-TC01", ...tmpOut()])).code).toBe(5); // imported, nothing new
     writeFileSync(legacy, readFileSync(legacy, "utf8") + llmLine(0.2, new Date(Date.now() + 1000))); // old code appends
     const x = await run([...LLM_ROUND, "--tc", "INJ-01-TC01", ...tmpOut()]);
-    expect(x.code).toBe(2); expect(x.err).toContain(`legacy ledger ${legacy} has spend recorded after the import`);
+    expect(x.code).toBe(2); expect(x.err).toContain(`legacy ledger ${legacy} changed after the import`);
     const d = await run([...LLM_ROUND, "--tc", "INJ-01-TC01", "--dry-run"]);
-    expect(d.out).toMatch(/A real run would be refused:.*has spend recorded after the import/);
+    expect(d.out).toMatch(/A real run would be refused:.*changed after the import/);
   });
   it("a non-empty legacy ledger that was never imported (new worktree / clone) → refused", async () => {
     const r = repo(); putLegacy(r.main, llmLine(0.5, new Date(Date.now() - 3_600_000)));
@@ -202,7 +202,7 @@ describe("init-ledger import (never resets history)", () => {
     expect(x.code).toBe(2); expect(x.err).toMatch(/legacy spend ledger .* is a symlink/); expect(existsSync(r4.ledger)).toBe(false);
   });
   it("initLedger API: a ledger created concurrently is never clobbered", () => {
-    const r = repo(); putLegacy(r.main, llmLine(1)); mkdirSync(join(r.home, ".agent-pay-qa"), { mode: 0o700 }); writeFileSync(r.ledger, "x");
+    const r = repo(); putLegacy(r.main, llmLine(1)); mkdirSync(join(r.home, ".agent-pay-qa"), { mode: 0o700 }); writeFileSync(r.ledger, "x", { mode: 0o600 });
     expect(() => initLedger({ home: r.home, cwd: r.main, startEmpty: false, knownRepos: [] })).toThrow(/already exists/);
     expect(readFileSync(r.ledger, "utf8")).toBe("x");
   });

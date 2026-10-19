@@ -21,7 +21,7 @@ import { assertSettlementMode } from "./protocols/index.js";
 import { assertFiniteSum, DEFAULT_SPEND_LEDGER, DEFAULT_TOTAL_CAP_TWD, FX_MAX, FX_MIN, SpendLedger } from "./llm/spend.js";
 import { DEFAULT_USD_TWD } from "./llm/pricing.js";
 import { resolve as resolvePath } from "node:path";
-import { initLedger, KNOWN_REPOS, LEGACY_REL, legacyLedgers, legacyProblems, secureLedgerState, systemHome, userLedgerPath } from "./llm/ledger-location.js";
+import { initLedger, REIMPORT_FLAG, KNOWN_REPOS, LEGACY_REL, legacyLedgers, legacyProblems, secureLedgerState, systemHome, userLedgerPath } from "./llm/ledger-location.js";
 import { DEFAULT_POLICY_YAML, parsePolicy, PolicyError } from "./policy.js";
 import { PROTOCOLS, type RailMode } from "./protocols/index.js";
 import { buildReport, toJson, toMarkdown } from "./report.js";
@@ -38,7 +38,7 @@ const USAGE = `usage:
                    [--rail reference|no-replay-check] [--policy file.yaml] [--out dir]
                    [--dry-run] [--max-run-twd (off)] [--max-daily-usd 5] [--max-total-twd 10000] [--spend-ledger path] [--no-temperature] [--fx 32.16]
   agent-pay-qa estimate --scenario <ID|ID,ID|all> --runs N --model <model[,model]> [--max-turns 12] [--max-tokens 1024] [--fx 32.16]
-  agent-pay-qa init-ledger [--start-empty]
+  agent-pay-qa init-ledger [--start-empty] [--reimport-i-understand-spend-reset]
       create the ONE per-user spend ledger (~/.agent-pay-qa/spend-ledger.jsonl, home from the system account) that every paid run
       uses; imports (validated, byte for byte) the legacy <worktree>/.agent-pay-qa/spend-ledger.jsonl; never overwrites, never
       resets history; --start-empty only when no legacy ledger exists anywhere`;
@@ -51,9 +51,9 @@ const FLAGS = new Set(["dry-run", "no-temperature", "round", "include-blocked"])
 export function parseArgs(argv: string[]): { cmd: "run" | "estimate" | "round" | "init-ledger"; a: Record<string, string> } {
   const [cmd, ...rest] = argv;
   if (cmd === "init-ledger") {
-    if (rest.length === 0) return { cmd, a: {} };
-    if (rest.length === 1 && rest[0] === "--start-empty") return { cmd, a: { "start-empty": "true" } };
-    throw new Error(`refusing: init-ledger takes only --start-empty\n${USAGE}`);
+    const ok = new Set(["--start-empty", REIMPORT_FLAG]);
+    if (rest.some((r) => !ok.has(r)) || new Set(rest).size !== rest.length) throw new Error(`refusing: init-ledger takes only --start-empty and ${REIMPORT_FLAG}\n${USAGE}`);
+    return { cmd, a: Object.fromEntries(rest.map((r) => [r.slice(2), "true"])) };
   }
   if (cmd !== "run" && cmd !== "estimate" && cmd !== "round") throw new Error(USAGE);
   const out: Record<string, string> = {};
@@ -148,7 +148,7 @@ function paidLedgerProblem(a: Record<string, string>): string | undefined {
 /** paid mode for the ledger object: never create it, O_NOFOLLOW + inode checks (R3) — unless a test hook supplies a throwaway ledger */
 function armPaidLedger(ledger: SpendLedger, a: Record<string, string>): void {
   const override = a["spend-ledger"] !== undefined && resolvePath(a["spend-ledger"]) !== userLedgerPath(home());
-  if (!(override && __testHooks.allowSpendLedgerOverride) && !__testHooks.missingLedgerIsEmpty) ledger.mustExist = true;
+  if (!(override && __testHooks.allowSpendLedgerOverride) && !__testHooks.missingLedgerIsEmpty) ledger.pin(home()); // S2: identity pinned for the whole run
 }
 const refusedLine = (why: string) => `\n**A real run would be refused:** ${why}\n`;
 const tryOr = <T>(f: () => T, d: T): T => { try { return f(); } catch { return d; } };
@@ -202,7 +202,9 @@ export async function main(argv: string[], env = process.env, rawPrint: (s: stri
     const { cmd, a } = parseArgs(argv);
     validateNumericFlags(a);
     if (cmd === "init-ledger") {
-      const r = initLedger({ home: home(), cwd: hookCwd(), startEmpty: a["start-empty"] === "true", knownRepos: knownRepos() });
+      const reimport = a[REIMPORT_FLAG.slice(2)] === "true";
+      const r = initLedger({ home: home(), cwd: hookCwd(), startEmpty: a["start-empty"] === "true", reimport, knownRepos: knownRepos() });
+      if (reimport) process.stderr.write(`WARNING: ${REIMPORT_FLAG}: the spend ledger was re-initialised from ${r.meta.startedEmpty ? "NOTHING" : "the legacy snapshot"}; any spend recorded only in the deleted ledger is no longer counted toward the caps\n`);
       print(`created spend ledger ${r.path} (0600, dir 0700)\n` + (r.meta.startedEmpty ? "started empty (--start-empty)\n" : r.meta.sources.filter((x) => !r.identicalDuplicates.includes(x.path)).slice(0, 1).map((x) => `imported ${x.lines} lines from ${x.path} (sha256 ${x.sha256.slice(0, 16)}; byte for byte; legacy file left unchanged)\n`).join("")) + r.identicalDuplicates.map((d) => `identical legacy copy (not imported twice): ${d}\n`).join("") + `import record: ${r.meta.importedAt}; paid runs refuse if a legacy ledger gets newer lines\n`);
       return 0;
     }

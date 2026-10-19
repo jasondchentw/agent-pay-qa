@@ -91,6 +91,36 @@ export class SpendLedger {
    */
   mustExist = false;
   private fd: number | undefined;
+  /** S2: (dev, ino) of the ledger and of every directory from the pin root down, recorded at the first open */
+  private pinned: { file: [number, number]; birth: number; minSize: number; dirs: [string, number, number][] } | undefined;
+
+  /** paid mode: record the identity of the ledger and its directory chain now; every later open must match (Shelton r4 S2) */
+  pin(root: string): void {
+    this.mustExist = true;
+    const fd = this.open(FS.O_RDONLY);
+    try {
+      const st = fstatSync(fd);
+      const dirs: [string, number, number][] = [];
+      for (let d = dirname(this.path); ; d = dirname(d)) {
+        const ds = lstatSync(d);
+        dirs.push([d, ds.dev, ds.ino]);
+        if (d === root || dirname(d) === d) break;
+      }
+      this.pinned = { file: [st.dev, st.ino], birth: st.birthtimeMs, minSize: st.size, dirs };
+    } finally { closeSync(fd); }
+  }
+  private verifyPinned(fd: number): void {
+    if (!this.pinned) return;
+    const st = fstatSync(fd);
+    // inode numbers can be reused by a fresh file: also compare birth time and require append-only growth
+    if (st.dev !== this.pinned.file[0] || st.ino !== this.pinned.file[1] || st.birthtimeMs !== this.pinned.birth || st.size < this.pinned.minSize) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} was replaced since the run started (inode changed); nothing written`);
+    if (st.mode & 0o077) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} has mode ${(st.mode & 0o777).toString(8)} (must be 0600)`);
+    for (const [d, dev, ino] of this.pinned.dirs) {
+      let ds;
+      try { ds = lstatSync(d); } catch { throw new LedgerMissingError(`refusing: spend ledger directory ${d} disappeared mid-run; nothing written`); }
+      if (ds.isSymbolicLink() || ds.dev !== dev || ds.ino !== ino) throw new LedgerCorruptError(`refusing: spend ledger directory ${d} was replaced since the run started; nothing written`);
+    }
+  }
   /** testDelayMs widens the check→write window (tests only) to prove the lock is what prevents over-reservation */
   constructor(public readonly path: string = DEFAULT_SPEND_LEDGER, private now: () => Date = () => new Date(), private lockTimeoutMs = 10_000, private testDelayMs = 0) {
     this.lockPath = `${path}.lock`;
@@ -145,6 +175,7 @@ export class SpendLedger {
     }
     const st = fstatSync(fd);
     if (!st.isFile()) { closeSync(fd); throw new LedgerCorruptError(`refusing: spend ledger ${this.path} ${st.isDirectory() ? "is a directory, not a file" : "is not a regular file"}`); }
+    try { this.verifyPinned(fd); } catch (e) { closeSync(fd); throw e; }
     return fd;
   }
   private readText(): string {
@@ -158,7 +189,10 @@ export class SpendLedger {
   get lockLogPath(): string { return `${this.path}.lock.log`; }
   private logLockEvent(e: Record<string, unknown>): void {
     const line = JSON.stringify({ ts: new Date().toISOString(), ...e });
-    try { appendFileSync(this.lockLogPath, line + "\n"); } catch { /* best effort */ }
+    try { // r4 I2: never follow a symlink, only append to a regular file
+      const fd = openSync(this.lockLogPath, FS.O_WRONLY | FS.O_APPEND | FS.O_CREAT | FS.O_NOFOLLOW, 0o600);
+      try { if (fstatSync(fd).isFile()) writeSync(fd, line + "\n"); } finally { closeSync(fd); }
+    } catch { /* best effort */ }
     process.stderr.write(`spend-ledger: ${line}\n`);
   }
 
@@ -235,6 +269,7 @@ export class SpendLedger {
     let sep = "";
     if (size > 0) { const b = Buffer.alloc(1); readSync(this.fd, b, 0, 1, size - 1); if (b[0] !== 0x0a) sep = "\n"; }
     writeSync(this.fd, sep + JSON.stringify(redactDeep({ ts: this.now().toISOString(), ...e })) + "\n");
+    if (this.pinned) this.pinned.minSize = fstatSync(this.fd).size;
   }
 
 }
