@@ -16,14 +16,14 @@ export const MODEL_PRICES: Record<string, ModelPrice> = {
   "claude-sonnet-4-6": { inputPerMTok: 3, outputPerMTok: 15, tokenizerFactor: 1.0 },
   "claude-opus-5-5": { inputPerMTok: 4, outputPerMTok: 20, tokenizerFactor: 1.3 },
 };
-/** USD→TWD. Source: https://ca.investing.com/currencies/usd-twd-historical-data (close 2026-10-14: 32.159). Override with --fx. */
+/** USD→TWD. Source: https://ca.investing.com/currencies/usd-twd-historical-data (close 2026-10-14: 32.159). --fx (20–50) only changes the NT$ shown in estimates; caps and ledger booking always use this rate. */
 export const DEFAULT_USD_TWD = 32.16;
 export const FX_SOURCE = "https://ca.investing.com/currencies/usd-twd-historical-data";
 
 export function priceFor(model: string, custom?: Partial<ModelPrice>): ModelPrice {
   const p = MODEL_PRICES[model];
   if (!p && !(custom?.inputPerMTok !== undefined && custom.outputPerMTok !== undefined))
-    throw new Error(`no price for model ${model}; pass --price-in/--price-out (USD per MTok)`);
+    throw new Error(`no price for model ${model}; add it to the price table in src/llm/pricing.ts (there are no price flags)`);
   return { tokenizerFactor: 1.3, ...p, ...custom } as ModelPrice;
 }
 

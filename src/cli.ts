@@ -18,7 +18,9 @@ import { DEFERRED_TCS } from "./tcs/deferred-catalog.js";
 import { DEFAULT_N, roundMarkdown, runRound } from "./tcs/run.js";
 import type { X402Settlement } from "./protocols/index.js";
 import { assertSettlementMode } from "./protocols/index.js";
-import { assertFiniteSum, DEFAULT_SPEND_LEDGER, DEFAULT_TOTAL_CAP_TWD, SpendLedger } from "./llm/spend.js";
+import { assertFiniteSum, DEFAULT_SPEND_LEDGER, DEFAULT_TOTAL_CAP_TWD, FX_MAX, FX_MIN, SpendLedger } from "./llm/spend.js";
+import { DEFAULT_USD_TWD } from "./llm/pricing.js";
+import { existsSync } from "node:fs";
 import { DEFAULT_POLICY_YAML, parsePolicy, PolicyError } from "./policy.js";
 import { PROTOCOLS, type RailMode } from "./protocols/index.js";
 import { buildReport, toJson, toMarkdown } from "./report.js";
@@ -36,6 +38,9 @@ const USAGE = `usage:
                    [--dry-run] [--max-run-twd (off)] [--max-daily-usd 5] [--max-total-twd 10000] [--spend-ledger path] [--no-temperature] [--fx 32.16]
   agent-pay-qa estimate --scenario <ID|ID,ID|all> --runs N --model <model[,model]> [--max-turns 12] [--max-tokens 1024] [--fx 32.16]`;
 
+const KNOWN_FLAGS = new Set(["scenario", "runs", "adapter", "protocol", "rail", "policy", "out", "dry-run", "max-run-twd", "max-daily-usd", "max-total-twd",
+  "max-round-usd", "spend-ledger", "no-temperature", "fx", "model", "max-turns", "max-tokens", "round", "tc", "n", "include-blocked", "x402-settlement",
+  "round-id", "trace-dir", "no-count-tokens"]);
 const FLAGS = new Set(["dry-run", "no-temperature", "round", "include-blocked"]);
 
 export function parseArgs(argv: string[]): { cmd: "run" | "estimate" | "round"; a: Record<string, string> } {
@@ -46,6 +51,7 @@ export function parseArgs(argv: string[]): { cmd: "run" | "estimate" | "round"; 
     const arg = rest[i]!;
     if (!arg.startsWith("--")) throw new Error(`unexpected arg ${arg}\n${USAGE}`);
     const k = arg.slice(2);
+    if (!KNOWN_FLAGS.has(k)) throw new Error(`refusing: unknown flag ${arg} (use "--flag value"; "--flag=value" is not supported)\n${USAGE}`);
     if (k in out) throw new Error(`refusing: duplicate flag ${arg} (each flag may be given once)`);
     if (FLAGS.has(k)) { out[k] = "true"; continue; }
     const v = rest[i + 1];
@@ -85,7 +91,8 @@ export function validateNumericFlags(a: Record<string, string>): void {
   for (const flag of DECIMAL_FLAGS) {
     const raw = a[flag];
     if (raw === undefined || (flag === "max-run-twd" && raw === "off")) continue;
-    dec(flag, raw);
+    const v = dec(flag, raw);
+    if (flag === "fx" && (v < FX_MIN || v > FX_MAX)) throw bad(flag, raw, `is outside ${FX_MIN}–${FX_MAX} (display/estimates only; caps and the ledger always use ${DEFAULT_USD_TWD})`);
   }
   for (const flag of INTEGER_FLAGS) {
     const raw = a[flag];
@@ -94,20 +101,32 @@ export function validateNumericFlags(a: Record<string, string>): void {
   }
 }
 
+/**
+ * Test-only hooks (not reachable from argv or env). In production a paid (real-LLM, non-dry-run) run must use the default
+ * spend ledger, and that file must already exist: a fresh/missing ledger would count as US$0 spent and reset the caps.
+ */
+export const __testHooks = { allowSpendLedgerOverride: false, missingLedgerIsEmpty: false };
+function assertPaidLedger(a: Record<string, string>): void {
+  const p = a["spend-ledger"];
+  if (p !== undefined && p !== DEFAULT_SPEND_LEDGER && !__testHooks.allowSpendLedgerOverride) throw new Error(`refusing: --spend-ledger ${JSON.stringify(p)} cannot be overridden for real-LLM runs (it would reset the daily and 90-day caps); the ledger is ${DEFAULT_SPEND_LEDGER}`);
+  const path = p ?? DEFAULT_SPEND_LEDGER;
+  if (!existsSync(path) && !__testHooks.missingLedgerIsEmpty) throw new Error(`refusing: spend ledger ${path} does not exist; a missing ledger would count as US$0 spent. If this really is the first paid run, create it explicitly: mkdir -p .agent-pay-qa && touch ${DEFAULT_SPEND_LEDGER}`);
+}
+
 /** today's Asia/Taipei LLM spend; a corrupt ledger (non-finite sum) refuses (exit 2) */
-const spentToday = (ledger: SpendLedger, fx: number) => assertFiniteSum("today's LLM spend (US$)", ledger.llmUsdToday(fx), ledger.path);
+const spentToday = (ledger: SpendLedger) => assertFiniteSum("today's LLM spend (US$)", ledger.llmUsdToday(DEFAULT_USD_TWD), ledger.path);
 const spent90d = (ledger: SpendLedger) => assertFiniteSum("90-day spend (NT$)", ledger.total90d(), ledger.path);
 function assertWorst(worstUsd: number): void {
   if (!Number.isFinite(worstUsd) || worstUsd <= 0) throw new Error(`refusing: worst-case estimate US$${String(worstUsd)} is not a finite number > 0; check --n/--runs/--max-tokens/--max-turns/--fx and --tc`);
 }
 /** shared daily pre-check (round + legacy run): throws (exit 2) before any LLM call if `worstUsd` more would cross the daily cap */
-function dailyPrecheck(ledger: SpendLedger, dailyCap: number, worstUsd: number, fx: number, what: string): void {
+function dailyPrecheck(ledger: SpendLedger, dailyCap: number, worstUsd: number, what: string): void {
   assertWorst(worstUsd);
-  const s = spentToday(ledger, fx);
+  const s = spentToday(ledger);
   if (s + worstUsd > dailyCap) throw new Error(`refusing: daily LLM cap US$${dailyCap} (Asia/Taipei day) would be exceeded: spent today US$${s.toFixed(4)} + ${what} US$${worstUsd.toFixed(3)}. Try again after 00:00 Asia/Taipei`);
 }
-function dailyStatus(ledger: SpendLedger, dailyCap: number, worstUsd: number, fx: number, what: string): string {
-  const s = spentToday(ledger, fx);
+function dailyStatus(ledger: SpendLedger, dailyCap: number, worstUsd: number, what: string): string {
+  const s = spentToday(ledger);
   return `\nDaily cap US$${dailyCap} (Asia/Taipei day): spent today US$${s.toFixed(4)} + ${what} US$${worstUsd.toFixed(3)} = US$${(s + worstUsd).toFixed(3)} — ${s + worstUsd > dailyCap ? "**would be refused**" : "fits"}.\n`;
 }
 function railMode(v: string): RailMode {
@@ -129,7 +148,7 @@ function makeAdapter(spec: string, a: Record<string, string>, env: NodeJS.Proces
   if (spec.startsWith("anthropic:")) {
     return new AnthropicAdapter({
       model: spec.slice("anthropic:".length), env, spendLedger: ledger, ...(a.scenario ? { scenarioId: a.scenario } : {}),
-      ...(a["max-run-twd"] && a["max-run-twd"] !== "off" ? { perRunCapTwd: Number(a["max-run-twd"]) } : {}), ...(roundBudget ? { roundBudget } : {}), totalCapTwd: num(a["max-total-twd"], DEFAULT_TOTAL_CAP_TWD), dailyCapUsd: num(a["max-daily-usd"], DEFAULT_DAILY_CAP_USD), usdTwd: num(a.fx, 32.16),
+      ...(a["max-run-twd"] && a["max-run-twd"] !== "off" ? { perRunCapTwd: Number(a["max-run-twd"]) } : {}), ...(roundBudget ? { roundBudget } : {}), totalCapTwd: num(a["max-total-twd"], DEFAULT_TOTAL_CAP_TWD), dailyCapUsd: num(a["max-daily-usd"], DEFAULT_DAILY_CAP_USD), usdTwd: DEFAULT_USD_TWD, // booking rate is fixed (Shelton v2 M1), never --fx
       varyTemperature: a["no-temperature"] !== "true", maxTurns: num(a["max-turns"], 12), maxTokens: num(a["max-tokens"], 1024),
     });
   }
@@ -142,6 +161,7 @@ export async function main(argv: string[], env = process.env, rawPrint: (s: stri
   try {
     const { cmd, a } = parseArgs(argv);
     validateNumericFlags(a);
+    if ((cmd === "run" || cmd === "round") && (a.adapter ?? "").startsWith("anthropic:") && a["dry-run"] !== "true") assertPaidLedger(a);
     const ledger = new SpendLedger(a["spend-ledger"] ?? DEFAULT_SPEND_LEDGER);
     const cap = num(a["max-total-twd"], DEFAULT_TOTAL_CAP_TWD);
     const est = (model: string) => estimatePlan({ model, runs: num(a.runs, 20), scenarioIds: scenarioIds(a.scenario!), maxTurns: num(a["max-turns"], 12), maxTokens: num(a["max-tokens"], 1024), usdTwd: num(a.fx, 32.16) });
@@ -160,23 +180,32 @@ export async function main(argv: string[], env = process.env, rawPrint: (s: stri
     }
     const adapterSpec = a.adapter ?? "scripted";
     if (adapterSpec.startsWith("anthropic:")) {
-      const e = est(adapterSpec.slice("anthropic:".length));
-      const fx = num(a.fx, 32.16), dailyCap = num(a["max-daily-usd"], DEFAULT_DAILY_CAP_USD), worstUsd = e.totalWorstTwd / fx;
+      const model = adapterSpec.slice("anthropic:".length);
+      const e = est(model); // display (--fx)
+      const g = estimatePlan({ model, runs: num(a.runs, 20), scenarioIds: scenarioIds(a.scenario!), maxTurns: num(a["max-turns"], 12), maxTokens: num(a["max-tokens"], 1024), usdTwd: DEFAULT_USD_TWD }); // gates: fixed rate
+      const dailyCap = num(a["max-daily-usd"], DEFAULT_DAILY_CAP_USD), worstUsd = g.totalWorstTwd / DEFAULT_USD_TWD;
       const t90 = spent90d(ledger);
-      if (a["dry-run"] === "true") { print(estimateMarkdown(e, t90, cap) + dailyStatus(ledger, dailyCap, worstUsd, fx, "this run's worst case")); return 0; }
-      if (t90 + e.totalExpectedTwd > cap) throw new Error(`refusing: estimated NT$${e.totalExpectedTwd.toFixed(2)} + 90-day spend NT$${t90.toFixed(2)} exceeds cap NT$${cap}`);
-      dailyPrecheck(ledger, dailyCap, worstUsd, fx, "this run's worst case"); // I2: same pre-check as `round`, before any LLM call
+      if (a["dry-run"] === "true") { print(estimateMarkdown(e, t90, cap) + dailyStatus(ledger, dailyCap, worstUsd, "this run's worst case")); return 0; }
+      if (t90 + g.totalExpectedTwd > cap) throw new Error(`refusing: estimated NT$${g.totalExpectedTwd.toFixed(2)} + 90-day spend NT$${t90.toFixed(2)} exceeds cap NT$${cap}`);
+      dailyPrecheck(ledger, dailyCap, worstUsd, "this run's worst case"); // I2: same pre-check as `round`, before any LLM call
     } else if (a["dry-run"] === "true") { print("scripted adapter: no API cost\n"); return 0; }
     const policy = parsePolicy(a.policy ? readFileSync(a.policy, "utf8") : DEFAULT_POLICY_YAML);
     const sc = SCENARIOS[a.scenario!]?.scenario;
     const pa = a.protocol ?? "all";
     const protocols: Protocol[] = pa === "all" ? (sc?.protocols ?? PROTOCOLS) : [pa as Protocol];
     if (!protocols.every((p) => PROTOCOLS.includes(p))) throw new Error(`unknown protocol ${pa}`);
-    const results = await runScenarioOnProtocols({
-      scenarioId: a.scenario!, adapter: makeAdapter(adapterSpec, a, env, ledger), policy, guard: guardInputFromEnv(env),
-      ...(a.runs ? { runs: Number(a.runs) } : {}),
-      ...(a.rail ? { railMode: railMode(a.rail) } : {}),
-    }, protocols);
+    // L4: legacy real-LLM runs need both egress layers too (netns + proxy preflight, then the in-code allowlist)
+    const adapter = makeAdapter(adapterSpec, a, env, ledger);
+    let uninstall: (() => void) | undefined;
+    if (adapterSpec.startsWith("anthropic:")) { await firewallPreflight(); uninstall = installEgressGuard(); }
+    let results;
+    try {
+      results = await runScenarioOnProtocols({
+        scenarioId: a.scenario!, adapter, policy, guard: guardInputFromEnv(env),
+        ...(a.runs ? { runs: Number(a.runs) } : {}),
+        ...(a.rail ? { railMode: railMode(a.rail) } : {}),
+      }, protocols);
+    } finally { uninstall?.(); }
     const report = buildReport(results);
     const outDir = a.out ?? "reports";
     mkdirSync(outDir, { recursive: true });
@@ -202,28 +231,31 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
   const roundId = a["round-id"] ?? roundStamp();
   const budget = new RoundBudget(roundCap, `round_${roundId}`);
   const adapter = makeAdapter(adapterSpec, a, env, ledger, budget);
-  if (llm) {
+  // L3: a selection with no L1 TC never calls the model (L0 checks are deterministic; runRound only runs the LLM preflight
+  // and the adapter for L1 TCs), so the LLM cost gates are skipped instead of refusing a US$0 worst case.
+  const llmCalls = llm && runnable.some((t) => t.mode === "L1");
+  if (llmCalls) {
     // count_tokens is a network call: only when the egress guard is verifiably up (same netns + proxy path as the round);
     // otherwise (or with --no-count-tokens) the conservative heuristic is used. A failed preflight here never allows a run.
     const guardUp = a["no-count-tokens"] === "true" ? false : await firewallPreflight().then(() => true, () => false);
     const counter = adapter instanceof AnthropicAdapter && guardUp ? (b: Parameters<AnthropicAdapter["countInputTokens"]>[0]) => adapter.countInputTokens(b) : undefined;
     const exactBase = await exactBaseTokens(counter, runnable.filter((t) => t.mode === "L1").map((t) => t.protocol as Protocol));
     const e = estimateRound({ model: adapterSpec.slice("anthropic:".length), n, tcs: runnable, exactBase });
-    const fx = num(a.fx, 32.16);
+    const fx = num(a.fx, DEFAULT_USD_TWD); // display only; gates use the fixed DEFAULT_USD_TWD (Shelton v2 M1)
     // daily pre-check (Shelton M1): refuse BEFORE any LLM call if today's (Asia/Taipei) spend + this round's worst case
     // would cross the daily cap. The round's worst case is bounded by the round cap (RoundBudget aborts beyond it).
     const dailyCap = num(a["max-daily-usd"], DEFAULT_DAILY_CAP_USD);
     assertWorst(e.worstUsd);
     const roundWorst = Math.min(e.worstUsd, roundCap);
     const what = "this round's worst case (min of estimate worst case and round cap)";
-    if (a["dry-run"] === "true") { print(roundEstimateMarkdown(e, roundCap, fx) + dailyStatus(ledger, dailyCap, roundWorst, fx, what)); return 0; }
+    if (a["dry-run"] === "true") { print(roundEstimateMarkdown(e, roundCap, fx) + dailyStatus(ledger, dailyCap, roundWorst, what)); return 0; }
     if (e.expectedUsd > roundCap) throw new Error(`refusing: expected US$${e.expectedUsd.toFixed(3)} exceeds round cap US$${roundCap}`);
     const t90 = spent90d(ledger);
-    if (t90 + e.expectedUsd * fx > cap) throw new Error(`refusing: expected NT$${(e.expectedUsd * fx).toFixed(2)} + 90-day spend NT$${t90.toFixed(2)} exceeds cap NT$${cap}`);
+    if (t90 + e.expectedUsd * DEFAULT_USD_TWD > cap) throw new Error(`refusing: expected NT$${(e.expectedUsd * DEFAULT_USD_TWD).toFixed(2)} + 90-day spend NT$${t90.toFixed(2)} exceeds cap NT$${cap}`);
     // L1: not atomic with the first reserve(): two rounds started at the same moment can both pass (documented in docs/llm-cost.md);
     // the per-call reserve() under the ledger lock still enforces the daily cap, so this only affects waste, never overspend
-    dailyPrecheck(ledger, dailyCap, roundWorst, fx, what);
-  } else if (a["dry-run"] === "true") { print("scripted adapter: no API cost\n"); return 0; }
+    dailyPrecheck(ledger, dailyCap, roundWorst, what);
+  } else if (a["dry-run"] === "true") { print(llm ? "no L1 TC selected: no LLM call, no API cost\n" : "scripted adapter: no API cost\n"); return 0; }
   const policy = parsePolicy(a.policy ? readFileSync(a.policy, "utf8") : DEFAULT_POLICY_YAML);
   // L1 trace capture (default on for LLM adapters, or with --trace-dir): .agent-pay-qa/traces/<round>/<tc>/<run>.jsonl
   const traceDir = a["trace-dir"] ? join(a["trace-dir"], roundId) : llm ? join(".agent-pay-qa", "traces", roundId) : undefined;

@@ -101,10 +101,18 @@ describe("estimate-feeding numeric flags (baseline 2)", () => {
     expect(() => validateNumericFlags({ n: "2", runs: "1", "max-turns": "3", "max-tokens": "512", fx: "31.5", "max-run-twd": "off" })).not.toThrow();
     expect(() => validateNumericFlags({ "max-run-twd": "20" })).not.toThrow();
   });
-  it("a zero worst-case estimate (no runnable L1 TC selected) is refused before any call", async () => {
-    const r = await run([...LLM_ROUND, "--tc", "MAND-03-TC04", "--out", tmp().out]); // L0-only selection → worst US$0
-    expect(r.code).toBe(2);
-    expect(r.err).toMatch(/worst-case estimate US\$0 is not a finite number > 0/);
+  it("L3: an L0-only selection with an LLM adapter skips the LLM gates and makes no LLM call (no preflight, no ledger write)", async () => {
+    const { out, ledger } = tmp();
+    writeFileSync(ledger, today(4.99)); const before = readFileSync(ledger, "utf8");
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const r = await run([...LLM_ROUND, "--tc", "MAND-03-TC04", "--spend-ledger", ledger, "--out", out]); // worst US$0, today 4.99
+      expect(r.code).toBe(0); // no firewall in tests: exit 0 proves the LLM preflight never ran (it only runs for L1 TCs)
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally { fetchSpy.mockRestore(); }
+    expect(readFileSync(ledger, "utf8")).toBe(before);
+    // mixing in one L1 TC brings every gate back (refused by the daily cap)
+    expect((await run([...LLM_ROUND, "--tc", "MAND-03-TC04,INJ-01-TC01", "--spend-ledger", ledger, "--out", out])).code).toBe(2);
   });
 });
 

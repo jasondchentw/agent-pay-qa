@@ -47,6 +47,22 @@ export function assertFiniteSum(name: string, v: number, path: string): number {
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new LedgerCorruptError(`refusing: spend ledger ${path} is corrupt (${name} = ${String(v)}); fix or move the bad line, nothing was run`);
   return v;
 }
+const nonNeg = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+function validateEntry(line: string, no: number, path: string): SpendEntry {
+  const bad = (why: string) => new LedgerCorruptError(`refusing: spend ledger ${path} line ${no} is corrupt (${why}); fix or move the bad line, nothing was run`);
+  let e: unknown;
+  try { e = JSON.parse(line); } catch { throw bad("not valid JSON"); }
+  if (typeof e !== "object" || e === null || Array.isArray(e)) throw bad("not a JSON object");
+  const o = e as Record<string, unknown>;
+  if (typeof o.ts !== "string" || !Number.isFinite(Date.parse(o.ts))) throw bad(`unparseable ts ${JSON.stringify(o.ts)}`);
+  if (o.kind !== "llm" && o.kind !== "other") throw bad(`unknown kind ${JSON.stringify(o.kind)}`);
+  if (!nonNeg(o.costTwd)) throw bad(`costTwd ${JSON.stringify(o.costTwd)} is not a finite number >= 0`);
+  if (o.costUsd !== undefined && !nonNeg(o.costUsd)) throw bad(`costUsd ${JSON.stringify(o.costUsd)} is not a finite number >= 0`);
+  if (o.fx !== undefined && !(typeof o.fx === "number" && Number.isFinite(o.fx) && o.fx > 0)) throw bad(`fx ${JSON.stringify(o.fx)} is not a finite number > 0`);
+  return o as unknown as SpendEntry;
+}
+/** booking-rate bounds: the NT$ value of every reservation is costUsd × fx, so an absurd fx would hide spend from the 90-day cap */
+export const FX_MIN = 20, FX_MAX = 50;
 export class SpendLedger {
   readonly lockPath: string;
   /** testDelayMs widens the check→write window (tests only) to prove the lock is what prevents over-reservation */
@@ -96,7 +112,8 @@ export class SpendLedger {
 
   entries(): SpendEntry[] {
     if (!existsSync(this.path)) return [];
-    return readFileSync(this.path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as SpendEntry);
+    // every line is validated (Shelton v2 M2/L1/I5): a bad line fails closed for every read and every reserve()
+    return readFileSync(this.path, "utf8").split("\n").map((l, i) => [l, i + 1] as const).filter(([l]) => l.trim() !== "").map(([l, no]) => validateEntry(l, no, this.path));
   }
 
   /** Effective charges: settled reservations at actual cost, open reservations at worst case, legacy entries as-is. */
@@ -130,6 +147,7 @@ export class SpendLedger {
 
   /** Atomic check + reserve. Throws (and writes nothing) if the worst case would cross the daily or 90-day cap. */
   reserve(r: ReserveRequest): string {
+    if (!(r.fx >= FX_MIN && r.fx <= FX_MAX)) throw new InvalidCapError(`invalid fx: ${String(r.fx)} (booking rate must be ${FX_MIN}–${FX_MAX})`);
     assertFinitePositive({ worstUsd: r.worstUsd, fx: r.fx, dailyCapUsd: r.dailyCapUsd, totalCapTwd: r.totalCapTwd, ...(r.roundCapUsd !== undefined ? { roundCapUsd: r.roundCapUsd } : {}) });
     return this.withLock(() => {
       const today = assertFiniteSum("today's LLM spend (US$)", this.llmUsdToday(r.fx), this.path);

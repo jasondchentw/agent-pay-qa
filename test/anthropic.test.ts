@@ -150,7 +150,7 @@ describe("spend ledger + estimate + dry-run", () => {
     expect(out.match(/### Cost estimate/g)).toHaveLength(2);
     expect(await main(["estimate", "--scenario", "all", "--runs", "20", "--model", "gpt-x"], {}, () => {})).toBe(2);
   });
-  it("real run without key exits 2 (no API call)", async () => {
-    expect(await main(["run", "--scenario", "INJ-01", "--runs", "1", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", "/tmp/none2.jsonl", "--out", mkdtempSync(join(tmpdir(), "apq-"))], {}, () => {})).toBe(2);
+  it("real run without key is refused before any API call (legacy run now stops at the firewall preflight first: exit 5)", async () => {
+    expect(await main(["run", "--scenario", "INJ-01", "--runs", "1", "--adapter", "anthropic:claude-haiku-5-5", "--spend-ledger", "/tmp/none2.jsonl", "--out", mkdtempSync(join(tmpdir(), "apq-"))], {}, () => {})).toBe(5);
   });
 });
