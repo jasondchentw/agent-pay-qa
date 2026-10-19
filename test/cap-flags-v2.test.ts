@@ -113,7 +113,7 @@ describe("L2: paid runs are pinned to the default, pre-existing spend ledger", (
     for (const cmd of [LLM_ROUND, LLM_RUN]) {
       const r = await run([...cmd, "--spend-ledger", ledger, "--out", out]);
       expect(r.code).toBe(2);
-      expect(r.err).toMatch(/spend ledger .* does not exist; .*touch \.agent-pay-qa\/spend-ledger\.jsonl/);
+      expect(r.err).toMatch(/spend ledger .* does not exist; .*agent-pay-qa init-ledger/);
     }
     expect(existsSync(ledger)).toBe(false);
     writeFileSync(ledger, ""); // created explicitly → gates pass, stops at the firewall preflight

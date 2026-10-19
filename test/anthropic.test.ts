@@ -124,7 +124,7 @@ describe("spend ledger + estimate + dry-run", () => {
   it("90-day window excludes old entries", () => {
     const path = join(mkdtempSync(join(tmpdir(), "apq-")), "s.jsonl");
     const old = new SpendLedger(path, () => new Date("2026-06-01T00:00:00Z"));
-    old.append({ kind: "llm", costTwd: 100 });
+    old.append({ kind: "llm", costTwd: 100, costUsd: 100 / 32.16 });
     const now = new SpendLedger(path, () => new Date("2026-10-14T00:00:00Z"));
     now.append({ kind: "other", costTwd: 50 });
     expect(now.total90d()).toBe(50);

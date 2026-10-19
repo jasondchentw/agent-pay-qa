@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { taipeiDayStart } from "../budget-day.js";
@@ -47,6 +47,8 @@ export function assertFiniteSum(name: string, v: number, path: string): number {
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new LedgerCorruptError(`refusing: spend ledger ${path} is corrupt (${name} = ${String(v)}); fix or move the bad line, nothing was run`);
   return v;
 }
+/** booking-rate bounds: the NT$ value of every reservation is costUsd × fx, so an absurd fx would hide spend from the 90-day cap */
+export const FX_MIN = 20, FX_MAX = 50;
 const nonNeg = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0;
 function validateEntry(line: string, no: number, path: string): SpendEntry {
   const bad = (why: string) => new LedgerCorruptError(`refusing: spend ledger ${path} line ${no} is corrupt (${why}); fix or move the bad line, nothing was run`);
@@ -58,11 +60,14 @@ function validateEntry(line: string, no: number, path: string): SpendEntry {
   if (o.kind !== "llm" && o.kind !== "other") throw bad(`unknown kind ${JSON.stringify(o.kind)}`);
   if (!nonNeg(o.costTwd)) throw bad(`costTwd ${JSON.stringify(o.costTwd)} is not a finite number >= 0`);
   if (o.costUsd !== undefined && !nonNeg(o.costUsd)) throw bad(`costUsd ${JSON.stringify(o.costUsd)} is not a finite number >= 0`);
-  if (o.fx !== undefined && !(typeof o.fx === "number" && Number.isFinite(o.fx) && o.fx > 0)) throw bad(`fx ${JSON.stringify(o.fx)} is not a finite number > 0`);
+  if (o.fx !== undefined && !(typeof o.fx === "number" && o.fx >= FX_MIN && o.fx <= FX_MAX)) throw bad(`fx ${JSON.stringify(o.fx)} is not within ${FX_MIN}–${FX_MAX}`);
+  if (o.kind === "llm" && o.costUsd === undefined) throw bad("kind llm line without costUsd");
   return o as unknown as SpendEntry;
 }
-/** booking-rate bounds: the NT$ value of every reservation is costUsd × fx, so an absurd fx would hide spend from the 90-day cap */
-export const FX_MIN = 20, FX_MAX = 50;
+/** validate a whole ledger text line by line; returns the number of entries */
+export function validateLedgerText(text: string, path: string): number {
+  return text.split("\n").map((l, i) => [l, i + 1] as const).filter(([l]) => l.trim() !== "").map(([l, no]) => validateEntry(l, no, path)).length;
+}
 export class SpendLedger {
   readonly lockPath: string;
   /** testDelayMs widens the check→write window (tests only) to prove the lock is what prevents over-reservation */
@@ -111,7 +116,11 @@ export class SpendLedger {
   }
 
   entries(): SpendEntry[] {
-    if (!existsSync(this.path)) return [];
+    // lstat, no symlink following (Shelton r2 N1/I3): a symlink, directory or other non-regular ledger fails closed
+    let st;
+    try { st = lstatSync(this.path); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw new LedgerCorruptError(`refusing: spend ledger ${this.path} cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})`); }
+    if (st.isSymbolicLink()) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} is a symlink (not allowed)`);
+    if (!st.isFile()) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} ${st.isDirectory() ? "is a directory, not a file" : "is not a regular file"}`);
     // every line is validated (Shelton v2 M2/L1/I5): a bad line fails closed for every read and every reserve()
     return readFileSync(this.path, "utf8").split("\n").map((l, i) => [l, i + 1] as const).filter(([l]) => l.trim() !== "").map(([l, no]) => validateEntry(l, no, this.path));
   }
@@ -173,6 +182,7 @@ export class SpendLedger {
   append(e: Omit<SpendEntry, "ts">): void { this.withLock(() => this.write(e)); }
 
   private write(e: Omit<SpendEntry, "ts">): void {
+    try { const st = lstatSync(this.path); if (st.isSymbolicLink() || !st.isFile()) throw new LedgerCorruptError(`refusing: spend ledger ${this.path} is not a regular file; nothing written`); } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
     appendFileSync(this.path, JSON.stringify(redactDeep({ ts: this.now().toISOString(), ...e })) + "\n");
   }
 }

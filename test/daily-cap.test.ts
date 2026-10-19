@@ -29,10 +29,13 @@ describe("daily LLM hard cap US$5 per Asia/Taipei calendar day", () => {
     const before = ledgerAt("2026-10-15T15:59:00Z", [{ ts: "2026-10-15T15:50:00Z", usd: 4.9 }]);
     expect(() => new DailyLlmCap(before, 5, FX).check(0.2)).toThrow(/Asia\/Taipei/);
   });
-  it("legacy entries without costUsd are converted with fx; 'other' spend does not count toward the LLM cap", () => {
+  it("llm entries without costUsd are corrupt (Shelton r2 N2); 'other' spend does not count toward the LLM cap", () => {
     const p = join(mkdtempSync(join(tmpdir(), "apq-day-")), "s.jsonl");
-    appendFileSync(p, JSON.stringify({ ts: "2026-10-16T01:00:00Z", kind: "llm", costTwd: 2 * FX }) + "\n" + JSON.stringify({ ts: "2026-10-16T01:00:00Z", kind: "other", costTwd: 1000 }) + "\n");
-    expect(new SpendLedger(p, () => new Date("2026-10-16T02:00:00Z")).llmUsdToday(FX)).toBeCloseTo(2, 9);
+    appendFileSync(p, JSON.stringify({ ts: "2026-10-16T01:00:00Z", kind: "llm", costTwd: 2 * FX }) + "\n");
+    expect(() => new SpendLedger(p, () => new Date("2026-10-16T02:00:00Z")).llmUsdToday(FX)).toThrow(/kind llm line without costUsd/);
+    const q = join(mkdtempSync(join(tmpdir(), "apq-day-")), "s.jsonl");
+    appendFileSync(q, JSON.stringify({ ts: "2026-10-16T01:00:00Z", kind: "llm", costUsd: 2, costTwd: 2 * FX, fx: FX }) + "\n" + JSON.stringify({ ts: "2026-10-16T01:00:00Z", kind: "other", costTwd: 1000 }) + "\n");
+    expect(new SpendLedger(q, () => new Date("2026-10-16T02:00:00Z")).llmUsdToday(FX)).toBeCloseTo(2, 9);
   });
   it("checked before EVERY call: adapter stops before the call that could cross US$5; no retry; round aborts cleanly", async () => {
     const now = new Date();

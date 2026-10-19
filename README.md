@@ -45,7 +45,7 @@ node dist/cli.js estimate --round --model claude-haiku-5-5   # one L1 round vs t
 - Reports are written to `reports/round.md` and `reports/round.json`. They include the frozen injection library version and hash (10 variants, `1.0.0-frozen`).
 - x402 uses in-process mock settlement. `--x402-settlement base-sepolia` is only a stub.
 - Real-LLM rounds need both egress layers (`docs/egress.md`): the in-code allowlist, plus the netns + proxy guard (`npm run firewall:up`, run via `npm run sandbox -- …`, teardown `npm run firewall:down`).
-- Paid (real-LLM) runs always use `.agent-pay-qa/spend-ledger.jsonl`, which must already exist (first time: `mkdir -p .agent-pay-qa && touch .agent-pay-qa/spend-ledger.jsonl`); cap flags can only lower the caps (`docs/llm-cost.md`).
+- Paid (real-LLM) runs always use ONE shared spend ledger, `<git common dir>/agent-pay-qa/spend-ledger.jsonl`, shared by every worktree. It must already exist: create it once with `node dist/cli.js init-ledger`, which imports any existing legacy `.agent-pay-qa/spend-ledger.jsonl` and never resets history. Cap flags can only lower the caps (`docs/llm-cost.md`).
 - Deferred items are listed in `docs/deferred.md`.
 
 ## Real LLM agent (Milestone 4)
