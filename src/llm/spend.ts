@@ -18,6 +18,9 @@ export interface SpendEntry {
   ts: string; kind: "llm" | "other"; costTwd: number; costUsd?: number; fx?: number;
   status?: "pending" | "settled"; id?: string; reservationId?: string;
   model?: string; inputTokens?: number; outputTokens?: number; scenarioId?: string; note?: string; keyFp?: string; roundId?: string;
+  /** settled line of a billed call whose response had no usable usage: costUsd is the reservation's worst case and the token
+   * fields are its basis (estimated input, max_tokens), not billed counts. Optional; older readers ignore it. */
+  usageMissing?: true;
 }
 export const DEFAULT_TOTAL_CAP_TWD = 10_000;
 const DAY = 86_400_000;
@@ -414,6 +417,7 @@ export class SpendLedger {
     const all = this.entries();
     const settled = new Map<string, SpendEntry>();
     for (const e of all) if (e.status === "settled" && e.reservationId && !settled.has(e.reservationId)) settled.set(e.reservationId, e); // first settlement only (Low-1)
+    // unreachable backstop: entries() (scanLedger) already refuses a second settled line, so "last settlement wins" can't occur
     const out: SpendEntry[] = [];
     for (const e of all) {
       if (e.status === "settled") continue;
@@ -460,8 +464,8 @@ export class SpendLedger {
   }
 
   /** Replace a reservation's worst case with the actual cost. */
-  settle(id: string, a: { costUsd: number; fx: number; inputTokens: number; outputTokens: number; model?: string; scenarioId?: string; keyFp?: string; roundId?: string }): void {
-    this.withLock(() => this.write({ ...(a.roundId ? { roundId: a.roundId } : {}), kind: "llm", status: "settled", reservationId: id, costUsd: a.costUsd, costTwd: a.costUsd * a.fx, fx: a.fx, inputTokens: a.inputTokens, outputTokens: a.outputTokens, ...(a.model ? { model: a.model } : {}), ...(a.scenarioId ? { scenarioId: a.scenarioId } : {}), ...(a.keyFp ? { keyFp: a.keyFp } : {}) }));
+  settle(id: string, a: { costUsd: number; fx: number; inputTokens: number; outputTokens: number; model?: string; scenarioId?: string; keyFp?: string; roundId?: string; usageMissing?: true }): void {
+    this.withLock(() => this.write({ ...(a.roundId ? { roundId: a.roundId } : {}), kind: "llm", status: "settled", reservationId: id, costUsd: a.costUsd, costTwd: a.costUsd * a.fx, fx: a.fx, inputTokens: a.inputTokens, outputTokens: a.outputTokens, ...(a.usageMissing ? { usageMissing: true as const } : {}), ...(a.model ? { model: a.model } : {}), ...(a.scenarioId ? { scenarioId: a.scenarioId } : {}), ...(a.keyFp ? { keyFp: a.keyFp } : {}) }));
   }
 
   append(e: Omit<SpendEntry, "ts">): void { this.withLock(() => this.write(e)); }

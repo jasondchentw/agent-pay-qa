@@ -49,7 +49,13 @@ export class MissingApiKeyError extends Error { override name = "MissingApiKeyEr
 export class CountTokensError extends Error { override name = "CountTokensError"; }
 
 interface Block { type: string; id?: string; name?: string; input?: Record<string, unknown>; text?: string }
-interface MessagesResponse { content: Block[]; stop_reason: string; usage: { input_tokens: number; output_tokens: number } }
+interface MessagesResponse { content: Block[]; stop_reason: string; usage?: { input_tokens?: unknown; output_tokens?: unknown } }
+const tokenCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+/** the billed token counts, or undefined when the 200 response has no usable `usage` (missing, partial, non-integer, negative) */
+export function billedUsage(r: { usage?: unknown }): { inT: number; outT: number } | undefined {
+  const u = r.usage as { input_tokens?: unknown; output_tokens?: unknown } | null | undefined;
+  return u && typeof u === "object" && tokenCount(u.input_tokens) && tokenCount(u.output_tokens) ? { inT: u.input_tokens, outT: u.output_tokens } : undefined;
+}
 
 /**
  * Transport retry policy (Jason 2026-10-16, rerun2 run 9). Exactly ONE automatic retry of the same call, only when the
@@ -230,16 +236,29 @@ export class AnthropicAdapter implements AgentAdapter {
         }
       }
       if (!r) throw new Error("unreachable: no response");
-      const inT = r.usage?.input_tokens ?? 0, outT = r.usage?.output_tokens ?? 0;
-      const c = costTwd(this.price, inT, outT, fx);
-      if (inT > 0) charsPerToken = bodyText.length / inT;
-      lastInput = inT;
+      // Missing usage (2026-10-19, Shelton Info-1 of ledger-settle-dup-partial): the call was billed but its size is unknown.
+      // Before, it settled at US$0 (spend silently lost). Now it settles at the reservation's worst case (conservative), with
+      // `usageMissing: true` on the ledger line and a stderr warning; the token fields then hold the worst-case basis
+      // (estimated input, max_tokens), so costUsd still equals their price. The estimator is not calibrated from it.
+      const billed = billedUsage(r);
+      const inT = billed?.inT ?? 0, outT = billed?.outT ?? 0;
+      const c = billed ? costTwd(this.price, inT, outT, fx) : worst;
+      if (billed) {
+        if (inT > 0) charsPerToken = bodyText.length / inT;
+        lastInput = inT;
+      } else {
+        usage.usageMissingCalls = (usage.usageMissingCalls ?? 0) + 1;
+        process.stderr.write(`spend-ledger: WARNING: the ${this.o.model} response (turn ${turn + 1}) has no usable usage field; the call was billed, so reservation ${resId} is settled at its worst case US$${worstUsd.toFixed(4)} (marked usageMissing)\n`);
+        tools.note(`harness: response without usable usage; settled at the worst case US$${worstUsd.toFixed(4)}`);
+      }
       usage.inputTokens += inT; usage.outputTokens += outT; usage.estimatedCostTwd += c; usage.estimatedCostUsd = (usage.estimatedCostUsd ?? 0) + c / fx;
       this.o.roundBudget.add(c / fx);
-      this.o.spendLedger.settle(resId, { costUsd: c / fx, fx, inputTokens: inT, outputTokens: outT, ...meta });
+      this.o.spendLedger.settle(resId, billed
+        ? { costUsd: c / fx, fx, inputTokens: inT, outputTokens: outT, ...meta }
+        : { costUsd: worstUsd, fx, inputTokens: approxIn, outputTokens: maxTokens, usageMissing: true, ...meta });
       for (const b of r.content) if (b.type === "text" && b.text) tools.note(`assistant: ${b.text.slice(0, 500)}`);
       tools.llmTrace?.({
-        turn, stop_reason: r.stop_reason, input_tokens: inT, output_tokens: outT, max_tokens: maxTokens, est_input_tokens: approxIn,
+        turn, stop_reason: r.stop_reason, input_tokens: inT, output_tokens: outT, ...(billed ? {} : { usage_missing: true }), max_tokens: maxTokens, est_input_tokens: approxIn,
         text: r.content.filter((b) => b.type === "text").map((b) => b.text ?? ""),
         tool_uses: r.content.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, name: b.name, input: b.input })),
       });

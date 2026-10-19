@@ -214,7 +214,8 @@ export function usageLine(u: AgentUsage): string {
   const usd = u.estimatedCostUsd ?? (u.estimatedCostTwd === 0 ? 0 : undefined);
   const money = usd !== undefined ? `US$${usd.toFixed(4)} (≈NT$${u.estimatedCostTwd.toFixed(2)})` : `≈NT$${u.estimatedCostTwd.toFixed(2)} (no US$ figure: adapter reports none)`;
   const open = u.openReservationUsd ? `, incl. US$${u.openReservationUsd.toFixed(4)} open worst-case reservation(s) from failed call(s)` : "";
-  return `${u.inputTokens} in / ${u.outputTokens} out tokens, ${money}${open}`;
+  const missing = u.usageMissingCalls ? `, incl. ${u.usageMissingCalls} call(s) without usage charged at worst case (tokens not counted)` : "";
+  return `${u.inputTokens} in / ${u.outputTokens} out tokens, ${money}${open}${missing}`;
 }
 
 export function roundMarkdown(r: RoundResult): string {
