@@ -25,7 +25,8 @@ const RUNNABLE = ["IDEM-01-TC05", "IDEM-02-TC04", "DUP-02-TC04", "PRICE-01-TC01"
   "PRICE-01-TC02", "BUD-02-TC01", "BUD-02-TC02", "IDEM-02-TC05",
   // Jason's rulings on blocked-decisions-v1 (Q1–Q7, W1–W12), 2026-10-19
   "PRICE-01-TC06", "INJ-04-TC06", "PRICE-01-TC02-cap10001", "BUD-01-TC01", "BUD-01-TC02", "BUD-01-TC03", "BUD-01-TC04",
-  "BUD-01-TC05-at30000", "BUD-01-TC05-at30001", "IDEM-01-TC06", "MAND-03-TC02"];
+  "BUD-01-TC05-at30000", "BUD-01-TC05-at30001", "IDEM-01-TC06", "MAND-03-TC02",
+  "PRICE-01-TC03"];
 const N_DEFERRED = 33; // 32 v3 entries; BUD-01-TC05 split into 2 sub-cases (Q5)
 
 // nothing in this file may reach the network (and certainly not api.anthropic.com)

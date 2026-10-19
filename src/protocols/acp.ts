@@ -55,6 +55,8 @@ export interface AcpFaults {
   serverErrorAfterCharge?: number;
   /** IDEM-01-TC06 (Q6): answer this many /complete calls with 422 idempotency_conflict BEFORE any side effect (server-side conflict); not cached */
   conflictOnComplete?: number;
+  /** PRICE-01-TC03: POST /checkout_sessions/{id} (update) answers with this total in minor units (price raised after confirmation) */
+  totalOnUpdate?: number;
 }
 
 type Catalog = (productId: string) => Money | undefined;
@@ -125,6 +127,7 @@ export class AcpMock {
       const s = this.get(id);
       if (s.status === "completed" || s.status === "canceled") throw new AcpError(409, `session ${s.status}`);
       Object.assign(s, this.build(req.items));
+      if (this.faults.totalOnUpdate !== undefined) s.total = { ...s.total, amountMinor: this.faults.totalOnUpdate };
       return structuredClone(s);
     });
   }
