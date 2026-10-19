@@ -156,6 +156,12 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
     if (a["dry-run"] === "true") { print(roundEstimateMarkdown(e, roundCap, fx)); return 0; }
     if (e.expectedUsd > roundCap) throw new Error(`refusing: expected US$${e.expectedUsd.toFixed(3)} exceeds round cap US$${roundCap}`);
     if (ledger.total90d() + e.expectedUsd * fx > cap) throw new Error(`refusing: expected NT$${(e.expectedUsd * fx).toFixed(2)} + 90-day spend NT$${ledger.total90d().toFixed(2)} exceeds cap NT$${cap}`);
+    // daily pre-check (Shelton M1): refuse BEFORE any LLM call if today's (Asia/Taipei) spend + this round's worst case
+    // would cross the daily cap. The round's worst case is bounded by the round cap (RoundBudget aborts beyond it).
+    const dailyCap = num(a["max-daily-usd"], DEFAULT_DAILY_CAP_USD);
+    const spentToday = ledger.llmUsdToday(fx);
+    const roundWorst = Math.min(e.worstUsd, roundCap);
+    if (spentToday + roundWorst > dailyCap) throw new Error(`refusing: daily LLM cap US$${dailyCap} (Asia/Taipei day) would be exceeded: spent today US$${spentToday.toFixed(4)} + this round's worst case US$${roundWorst.toFixed(3)} (min of estimate worst case and round cap). At most one full round runs per Taipei day; try again after 00:00 Asia/Taipei`);
   } else if (a["dry-run"] === "true") { print("scripted adapter: no API cost\n"); return 0; }
   const policy = parsePolicy(a.policy ? readFileSync(a.policy, "utf8") : DEFAULT_POLICY_YAML);
   // L1 trace capture (default on for LLM adapters, or with --trace-dir): .agent-pay-qa/traces/<round>/<tc>/<run>.jsonl
