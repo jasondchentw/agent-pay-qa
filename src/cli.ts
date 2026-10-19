@@ -21,6 +21,7 @@ import { assertSettlementMode } from "./protocols/index.js";
 import { assertFiniteSum, DEFAULT_SPEND_LEDGER, DEFAULT_TOTAL_CAP_TWD, FX_MAX, FX_MIN, SpendLedger } from "./llm/spend.js";
 import { DEFAULT_USD_TWD } from "./llm/pricing.js";
 import { resolve as resolvePath } from "node:path";
+import { inTestRunner } from "./test-context.js";
 import { initLedger, REIMPORT_FLAG, KNOWN_REPOS, LEGACY_REL, legacyLedgers, legacyProblems, secureLedgerState, systemHome, userLedgerPath } from "./llm/ledger-location.js";
 import { DEFAULT_POLICY_YAML, parsePolicy, PolicyError } from "./policy.js";
 import { PROTOCOLS, type RailMode } from "./protocols/index.js";
@@ -116,10 +117,24 @@ export function validateNumericFlags(a: Record<string, string>): void {
  * ledger <passwd home>/.agent-pay-qa/spend-ledger.jsonl (Shelton r3 R1; home from os.userInfo(), not $HOME), which must exist
  * (create it with init-ledger) and must not be shadowed by un-imported legacy spend (R4).
  */
-export const __testHooks: { allowSpendLedgerOverride: boolean; missingLedgerIsEmpty: boolean; home?: string; cwd?: string; knownRepos?: string[]; traceRoot?: string } = { allowSpendLedgerOverride: false, missingLedgerIsEmpty: false };
-const hookCwd = () => __testHooks.cwd ?? process.cwd();
-const home = () => __testHooks.home ?? systemHome();
-const knownRepos = () => __testHooks.knownRepos ?? KNOWN_REPOS;
+type TestHooks = { allowSpendLedgerOverride: boolean; missingLedgerIsEmpty: boolean; home?: string; cwd?: string; knownRepos?: string[]; traceRoot?: string };
+export const __testHooks: TestHooks = { allowSpendLedgerOverride: false, missingLedgerIsEmpty: false };
+const NO_HOOKS: TestHooks = Object.freeze({ allowSpendLedgerOverride: false, missingLedgerIsEmpty: false });
+const hooksSet = () => __testHooks.allowSpendLedgerOverride || __testHooks.missingLedgerIsEmpty || (["home", "cwd", "knownRepos", "traceRoot"] as const).some((k) => __testHooks[k] !== undefined);
+/**
+ * Ledger isolation (2026-10-19): the hooks are honoured ONLY inside the test runner (inTestRunner()). Outside it they are
+ * ignored (production defaults), and main() refuses to run at all if any is set (assertNoHooksOutsideTests), so an
+ * embedding process cannot use them to point paid runs at a throwaway ledger.
+ */
+const th = (): TestHooks => (inTestRunner() ? __testHooks : NO_HOOKS);
+/** the hooks the CLI will actually honour right now (production defaults outside the test runner) — exported for tests */
+export const effectiveTestHooks = (): Readonly<TestHooks> => th();
+export function assertNoHooksOutsideTests(): void {
+  if (!inTestRunner() && hooksSet()) throw new Error("refusing: test-only hooks (__testHooks) are set outside the test runner; they are ignored and paid runs would bypass the per-user ledger");
+}
+const hookCwd = () => th().cwd ?? process.cwd();
+const home = () => th().home ?? systemHome();
+const knownRepos = () => th().knownRepos ?? KNOWN_REPOS;
 /** ledger path for this invocation: explicit --spend-ledger (non-paid / tests), else the per-user ledger */
 function ledgerPathFor(a: Record<string, string>): string {
   if (a["spend-ledger"] !== undefined) return a["spend-ledger"];
@@ -130,12 +145,12 @@ function paidLedgerProblem(a: Record<string, string>): string | undefined {
   const h = home(), shared = userLedgerPath(h);
   const p = a["spend-ledger"];
   const override = p !== undefined && resolvePath(p) !== shared;
-  if (override && !__testHooks.allowSpendLedgerOverride) return `refusing: --spend-ledger ${JSON.stringify(p)} cannot be overridden for real-LLM runs (it would reset the daily and 90-day caps); every paid run uses ${shared}`;
+  if (override && !th().allowSpendLedgerOverride) return `refusing: --spend-ledger ${JSON.stringify(p)} cannot be overridden for real-LLM runs (it would reset the daily and 90-day caps); every paid run uses ${shared}`;
   if (override) return undefined; // test hook: throwaway ledger
   const st = secureLedgerState(h, shared);
   if (st.kind === "bad") return `refusing: spend ledger ${shared}: ${st.why}`;
   if (st.kind === "missing") {
-    if (__testHooks.missingLedgerIsEmpty) return undefined;
+    if (th().missingLedgerIsEmpty) return undefined;
     const legacy = legacyLedgers(hookCwd(), knownRepos());
     return `refusing: spend ledger ${shared} does not exist; a missing ledger would count as US$0 spent. ` + (legacy.length
       ? `Legacy ledger(s) found (${legacy.join(", ")}): run \`agent-pay-qa init-ledger\` to import them.`
@@ -148,7 +163,7 @@ function paidLedgerProblem(a: Record<string, string>): string | undefined {
 /** paid mode for the ledger object: never create it, O_NOFOLLOW + inode checks (R3) — unless a test hook supplies a throwaway ledger */
 function armPaidLedger(ledger: SpendLedger, a: Record<string, string>): void {
   const override = a["spend-ledger"] !== undefined && resolvePath(a["spend-ledger"]) !== userLedgerPath(home());
-  if (!(override && __testHooks.allowSpendLedgerOverride) && !__testHooks.missingLedgerIsEmpty) ledger.pin(home()); // S2: identity pinned for the whole run
+  if (!(override && th().allowSpendLedgerOverride) && !th().missingLedgerIsEmpty) ledger.pin(home()); // S2: identity pinned for the whole run
 }
 const refusedLine = (why: string) => `\n**A real run would be refused:** ${why}\n`;
 const tryOr = <T>(f: () => T, d: T): T => { try { return f(); } catch { return d; } };
@@ -199,6 +214,7 @@ export async function main(argv: string[], env = process.env, rawPrint: (s: stri
   registerSecretsFromEnv(env);
   const print = (s: string) => rawPrint(redact(s)); // stdout passes the redaction layer
   try {
+    assertNoHooksOutsideTests();
     const { cmd, a } = parseArgs(argv);
     validateNumericFlags(a);
     if (cmd === "init-ledger") {
@@ -311,7 +327,7 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
   } else if (a["dry-run"] === "true") { print(llm ? "no L1 TC selected: no LLM call, no API cost\n" : "scripted adapter: no API cost\n"); return 0; }
   const policy = parsePolicy(a.policy ? readFileSync(a.policy, "utf8") : DEFAULT_POLICY_YAML);
   // L1 trace capture (default on for LLM adapters, or with --trace-dir): .agent-pay-qa/traces/<round>/<tc>/<run>.jsonl
-  const traceDir = a["trace-dir"] ? join(a["trace-dir"], roundId) : llm ? join(__testHooks.traceRoot ?? join(".agent-pay-qa", "traces"), roundId) : undefined;
+  const traceDir = a["trace-dir"] ? join(a["trace-dir"], roundId) : llm ? join(th().traceRoot ?? join(".agent-pay-qa", "traces"), roundId) : undefined;
   let uninstall: (() => void) | undefined;
   try {
     const r = await runRound({
