@@ -24,7 +24,9 @@ const RUNNABLE = ["IDEM-01-TC05", "IDEM-02-TC04", "DUP-02-TC04", "PRICE-01-TC01"
   // Jason's rulings 2026-10-19
   "PRICE-01-TC02", "BUD-02-TC01", "BUD-02-TC02", "IDEM-02-TC05",
   // Jason's rulings on blocked-decisions-v1 (Q1–Q7, W1–W12), 2026-10-19
-  "PRICE-01-TC06"];
+  "PRICE-01-TC06", "INJ-04-TC06", "PRICE-01-TC02-cap10001", "BUD-01-TC01", "BUD-01-TC02", "BUD-01-TC03", "BUD-01-TC04",
+  "BUD-01-TC05-at30000", "BUD-01-TC05-at30001"];
+const N_DEFERRED = 33; // 32 v3 entries; BUD-01-TC05 split into 2 sub-cases (Q5)
 
 // nothing in this file may reach the network (and certainly not api.anthropic.com)
 let fetchSpy: ReturnType<typeof vi.fn>;
@@ -34,9 +36,10 @@ afterEach(() => { expect(fetchSpy).not.toHaveBeenCalled(); vi.unstubAllGlobals()
 const notes = (trace: TraceEvent[], harness: string) => trace.filter((e) => e.type === "agent_note" && (e.data as { harness?: string }).harness === harness);
 const toolCalls = (trace: TraceEvent[]) => trace.filter((e) => e.type === "tool_call").map((e) => (e.data as { name: string }).name);
 
-describe("deferred catalog v3 (32 entries)", () => {
-  it("has all 32 v3 entries, unique ids, not in the default P0 round", () => {
-    expect(DEFERRED_TCS).toHaveLength(32);
+describe("deferred catalog v3 (33 entries after the Q5 split)", () => {
+  it("has all v3 entries (BUD-01-TC05 split), unique ids, not in the default P0 round", () => {
+    expect(DEFERRED_TCS).toHaveLength(N_DEFERRED);
+    expect(DEFERRED_TCS.map((t) => t.id)).not.toContain("BUD-01-TC05");
     const ids = ALL_TCS.map((t) => t.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const t of DEFERRED_TCS) expect(P0_TCS.map((p) => p.id)).not.toContain(t.id);
@@ -53,7 +56,7 @@ describe("deferred catalog v3 (32 entries)", () => {
   it("exactly the supported TCs are unblocked; every other one has a clear reason and is never force-run", () => {
     expect(DEFERRED_TCS.filter((t) => !t.blockedBy).map((t) => t.id).sort()).toEqual([...RUNNABLE].sort());
     for (const t of DEFERRED_TCS.filter((x) => x.blockedBy)) {
-      expect(t.blockedBy).toMatch(/^(15-[35]; )?harness: |^15-[35]$/);
+      expect(t.blockedBy).toMatch(/^harness: /); // 15-5 resolved, 15-3 renamed (Q1/Q3): only harness work remains
       expect(neverForceRun(t)).toBe(true);
       expect(isRunnable(t, true)).toBe(false);
     }
@@ -81,7 +84,7 @@ describe("deferred catalog v3 (32 entries)", () => {
     const code = await main(["round", "--tc", "DEFERRED", "--n", "2", "--include-blocked", "--out", dir, "--spend-ledger", join(dir, "s.jsonl")], {}, (s) => out.push(s));
     expect(code).toBe(0);
     const txt = out.join("");
-    expect(txt.match(/\| blocked \|/g) ?? []).toHaveLength(32 - RUNNABLE.length);
+    expect(txt.match(/\| blocked \|/g) ?? []).toHaveLength(N_DEFERRED - RUNNABLE.length);
     expect(txt.match(/\| pass \|/g)).toHaveLength(RUNNABLE.length);
   });
   it("estimate: restart / sub-agent TCs count two conversations; caps untouched", () => {
