@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants as FS, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, constants as FS, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inTestRunner } from "../test-context.js";
-import { LedgerCorruptError, validateLedgerText } from "./spend.js";
+import { LedgerCorruptError, sha256Hex, validateLedgerText, writeIntegrityRecord } from "./spend.js";
 
 /**
  * ONE spend ledger per OS user (Shelton r3 R1, 2026-10-19): <passwd home>/.agent-pay-qa/spend-ledger.jsonl.
@@ -79,6 +80,35 @@ function realSystemHome(): string {
 }
 export const userLedgerPath = (home: string) => join(home, USER_DIR, "spend-ledger.jsonl");
 export const importMetaPath = (home: string) => join(home, USER_DIR, "import.json");
+/**
+ * Init marker (Shelton r5 T2, 2026-10-19): `<home>/.agent-pay-qa.initialized`, a sibling of the ledger directory, so
+ * `rm -rf ~/.agent-pay-qa` does not remove it. Written by init-ledger, or on the first paid run of a ledger created before
+ * the marker existed ("migrated"). init-ledger refuses to create a ledger while the marker exists (the ledger was lost, not
+ * never made) unless REIMPORT_FLAG is given. Same home resolution as the ledger, so tests (temp home / decoy home) never
+ * touch the real one.
+ */
+export const INIT_MARKER = ".agent-pay-qa.initialized";
+export const initMarkerPath = (home: string) => join(home, INIT_MARKER);
+export interface InitMarker { v: 1; ledger: string; initializedAt: string; how: "init-ledger" | "migrated"; integrity: boolean; history: { at: string; event: "init" | "reinit" | "migrated" }[] }
+/** undefined if absent; a symlink, wrong owner/mode, or malformed marker fails closed (never treated as "absent") */
+export function readInitMarker(home: string): InitMarker | undefined {
+  const p = initMarkerPath(home);
+  const st = secureLedgerState(home, p);
+  if (st.kind === "missing") return undefined;
+  if (st.kind === "bad") throw new Error(`refusing: init marker ${p}: ${st.why}; fix it by hand (it records that this user's spend ledger was initialised)`);
+  let m: Partial<InitMarker>;
+  try { m = JSON.parse(readFileSync(p, "utf8")) as Partial<InitMarker>; } catch { m = {}; }
+  if (m.v !== 1 || typeof m.initializedAt !== "string" || !Array.isArray(m.history)) throw new Error(`refusing: init marker ${p} is malformed; fix it by hand (it records that this user's spend ledger was initialised)`);
+  return m as InitMarker;
+}
+/** atomic replace (temp file in the home, O_EXCL + O_NOFOLLOW, 0600, fsync, rename) */
+export function writeInitMarker(home: string, m: InitMarker): void {
+  const p = initMarkerPath(home), tmp = join(home, `${INIT_MARKER}.tmp-${process.pid}-${randomUUID()}`);
+  const fd = openSync(tmp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
+  try { writeSync(fd, JSON.stringify(m, null, 2) + "\n"); fsyncSync(fd); } catch (e) { closeSync(fd); try { unlinkSync(tmp); } catch { /* gone */ } throw e; }
+  closeSync(fd);
+  try { renameSync(tmp, p); } catch (e) { try { unlinkSync(tmp); } catch { /* gone */ } throw e; }
+}
 
 /** git with every GIT_* variable removed (GIT_DIR / GIT_COMMON_DIR / GIT_WORK_TREE … cannot redirect it) */
 function git(cwd: string, args: string[]): string {
@@ -156,6 +186,13 @@ export function initLedger(o: { home: string; cwd: string; startEmpty: boolean; 
   const st = secureLedgerState(o.home, path);
   if (st.kind === "file") throw new Error(`refusing: spend ledger ${path} already exists; init-ledger never overwrites it`);
   if (st.kind === "bad") throw new Error(`refusing: spend ledger ${path}: ${st.why}`);
+  // T2: the marker outside ~/.agent-pay-qa survives `rm -rf ~/.agent-pay-qa`: a ledger existed before and was lost
+  // (when the directory itself is still there, the S5 check below reports it, with the import history)
+  const marker = readInitMarker(o.home);
+  if (marker && !o.reimport && plainFileState(join(o.home, USER_DIR)) === "missing") {
+    const when = marker.history.map((h) => `${h.event} ${h.at}`).join(", ") || marker.initializedAt;
+    throw new Error(`refusing: spend ledger ${path} is missing, but ${initMarkerPath(o.home)} shows this user's ledger was already initialised (${when}). The ledger was probably deleted (e.g. \`rm -rf ~/${USER_DIR}\`). Re-initialising would RESET recorded spend (today's and the 90-day total) to the legacy snapshot or to zero, so the caps would stop counting it; nothing was written. Restore ${join(o.home, USER_DIR)} from a backup if you can. If you really mean to start over, run \`agent-pay-qa init-ledger ${REIMPORT_FLAG}\` (see docs/llm-cost.md, "Re-initialising")`);
+  }
   // S5: the ledger directory already exists (a ledger or import record was there and got deleted): re-initialising would
   // replace the newer history with the legacy snapshot / nothing. Only with the explicit flag, and loudly.
   const dir = join(o.home, USER_DIR);
@@ -182,6 +219,11 @@ export function initLedger(o: { home: string; cwd: string; startEmpty: boolean; 
   const meta: ImportMeta = { importedAt: (o.now ?? (() => new Date()))().toISOString(), sources: legacy.map((l) => ({ path: l.path, lines: l.lines, size: l.size, sha256: l.sha256 })), startedEmpty: !src, history: [...(previous ?? []), ...(o.reimport ? [{ importedAt: "(this import)", reimport: true }] : [])] };
   writeExclusive(path, src ? src.text : ""); // byte for byte (no newline added; later appends add a separator if needed)
   writeExclusive(importMetaPath(o.home), JSON.stringify(meta, null, 2) + "\n");
+  // T1: integrity baseline of the bytes just written; T2: the marker (kept history on a deliberate re-init)
+  const bytes = Buffer.from(src ? src.text : "", "utf8");
+  writeIntegrityRecord(path, { v: 1, size: bytes.length, sha256: sha256Hex(bytes), updatedAt: meta.importedAt, history: [{ at: meta.importedAt, event: "recorded", size: bytes.length }] });
+  writeInitMarker(o.home, { v: 1, ledger: path, initializedAt: marker?.initializedAt ?? meta.importedAt, how: marker?.how ?? "init-ledger", integrity: true,
+    history: [...(marker?.history ?? []), { at: meta.importedAt, event: (marker || o.reimport ? "reinit" : "init") as "reinit" | "init" }].slice(-20) });
   return { path, meta, identicalDuplicates: legacy.filter((l) => src && l !== src && l.sha256 === src.sha256).map((l) => l.path) };
 }
 
