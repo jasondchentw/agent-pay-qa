@@ -137,6 +137,8 @@ export function assertNoHooksOutsideTests(): void {
 const hookCwd = () => th().cwd ?? process.cwd();
 const home = () => th().home ?? systemHome();
 const knownRepos = () => th().knownRepos ?? KNOWN_REPOS;
+/** dry-run never calls count_tokens (no adapter, no API call); the real round may (Shelton Info-2, 2026-10-19) */
+export const DRY_RUN_COUNT_TOKENS_NOTE = "Dry-run: the base prompt is sized by the heuristic; the real run uses Anthropic count_tokens for it (when the egress guard is up), so its figures may differ.\n";
 const unreachable = (why: string): never => { throw new Error(`internal error: ${why}`); };
 /**
  * ledger path for this invocation: explicit --spend-ledger (non-paid / tests), else the per-user ledger.
@@ -334,7 +336,7 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
     assertWorst(e.worstUsd);
     const roundWorst = Math.min(e.worstUsd, roundCap);
     const what = "this round's worst case (min of estimate worst case and round cap)";
-    if (dry) { print(roundEstimateMarkdown(e, roundCap, fx) + (problem ? refusedLine(problem) : dailyStatus(ledger(), dailyCap, roundWorst, what))); return 0; }
+    if (dry) { print(roundEstimateMarkdown(e, roundCap, fx) + DRY_RUN_COUNT_TOKENS_NOTE + (problem ? refusedLine(problem) : dailyStatus(ledger(), dailyCap, roundWorst, what))); return 0; }
     if (e.expectedUsd > roundCap) throw new Error(`refusing: expected US$${e.expectedUsd.toFixed(3)} exceeds round cap US$${roundCap}`);
     const t90 = spent90d(ledger());
     if (t90 + e.expectedUsd * DEFAULT_USD_TWD > cap) throw new Error(`refusing: expected NT$${(e.expectedUsd * DEFAULT_USD_TWD).toFixed(2)} + 90-day spend NT$${t90.toFixed(2)} exceeds cap NT$${cap}`);

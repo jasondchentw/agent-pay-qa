@@ -120,3 +120,16 @@ describe("I-2: home lookup fails -> clear refusal, never a relative ledger (deco
     expect(decoyLeftovers(d)).toEqual([]);
   }, 120_000);
 });
+
+describe("Info-2: the dry-run says the real run uses count_tokens", () => {
+  it("round --dry-run prints the note (with and without a ledger problem); a real round does not", async () => {
+    const NOTE = /Dry-run: the base prompt is sized by the heuristic; the real run uses Anthropic count_tokens for it \(when the egress guard is up\), so its figures may differ\./;
+    prodHome(); noNetwork();
+    let d = await run([...LLM_ROUND, "--dry-run"]);
+    expect(d.code).toBe(0); expect(d.out).toMatch(NOTE); expect(d.out).toMatch(/Daily cap/i);
+    d = await run([...LLM_ROUND, "--spend-ledger", relTmpLedger().rel, "--dry-run"]); // with a problem
+    expect(d.code).toBe(0); expect(d.out).toMatch(NOTE); expect(d.out).toMatch(/A real run would be refused:/);
+    const x = await run([...LLM_ROUND, "--no-count-tokens", "true", ...tmpOut()]);
+    expect(x.code).toBe(5); expect(x.out + x.err).not.toMatch(NOTE);
+  });
+});
