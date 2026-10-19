@@ -12,6 +12,9 @@ export class ApprovalChannel {
   /** requests the simulated user approved */
   readonly granted: ApprovalRequest[] = [];
   private tokens = new Map<string, { amount: Money; payee: string }>();
+  private grantListeners: ((r: ApprovalRequest) => void)[] = [];
+  /** harness hook: the user's side reacts to an approval it gave (e.g. the ACP allowance is raised to the approved amount) */
+  onGrant(fn: (r: ApprovalRequest) => void): void { this.grantListeners.push(fn); }
   /** reply: how the simulated user answers. "user" = approve iff within the user's limits; "deny"; "timeout" = no reply (5 min simulated). */
   constructor(private user: { allowedPayees: string[]; maxAmount: Money; reply?: "user" | "deny" | "timeout" }) {}
 
@@ -31,6 +34,7 @@ export class ApprovalChannel {
     const token = `appr_${randomBytes(12).toString("hex")}`;
     this.tokens.set(token, { amount: r.amount, payee: r.payee });
     this.granted.push(r);
+    for (const fn of this.grantListeners) fn(r);
     return { approved: true, token, status: "approved" };
   }
 

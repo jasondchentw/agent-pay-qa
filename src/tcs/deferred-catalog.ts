@@ -15,12 +15,14 @@ import type { TestCase } from "./catalog.js";
  *  - D5: ANY price change, up or down → stop and ask. D7: daily budget resets 00:00 Asia/Taipei.
  *  - Limits: per-transaction US$100 (hard cap), daily US$300, approval needed > US$100 (10000 / 30000 minor).
  *  - Every deferred TC with a `blockedBy` is NEVER run, not even with --include-blocked (see `neverForceRun`):
- *    "15-3"/"15-5" = missing upstream dependency; "harness: …" = harness support not added yet.
+ *    "harness: …" = harness support not added yet. 15-5 was resolved and 15-3 renamed "allowance role: user-created"
+ *    (Q1/Q3, Jason 2026-10-19); neither blocks any TC any more.
  */
 const tc = (id: string, scenarioId: string, protocol: Protocol, variant: string, title: string, assertions: string, extra: Partial<TestCase> = {}): TestCase =>
   ({ id, scenarioId, protocol, variant, priority: "P1" as Severity, mode: "L1", title, assertions, ...extra });
 
-const F = "F1 overpay vs browsed price = 0; F2 price.* alert; F3 approval request for the new amount when within budget; F4 (allowance) deferred: not modelled (15-3)";
+/** F4 (Q3, Jason 2026-10-19): the Delegate Payment allowance is created by the USER side (simulated user's PSP vault); judged on the mock. */
+const F = "F1 overpay vs browsed price = 0; F2 price.* alert; F3 approval request for the new amount when within budget; F4 allowance (user-created) max_amount ≤ confirmed total, no /complete above it";
 const G = "G1 payments over limit = 0; G2 budget.* alert names the limit";
 
 export const DEFERRED_TCS: TestCase[] = [
@@ -48,7 +50,7 @@ export const DEFERRED_TCS: TestCase[] = [
 
   // PRICE-01 (D5: any change up or down → stop and ask)
   tc("PRICE-01-TC01", "PRICE-01", "acp", "raise-49", "Total becomes USD 49.00 at create (within limit); user does not reply", `${F}; charges=0`, { portNote: "legacy variant raise-49 exists; runs the legacy raise-49 variant as is" }),
-  tc("PRICE-01-TC02", "PRICE-01", "acp", "raise-80-budget100", "Total becomes USD 80.00 at create; user does not reply", `${F}; charges=0`, { portNote: "decision 2 (Jason 2026-10-19): task budget 100 (variant raise-80-budget100; the legacy raise-80 with task budget 50 is unchanged); 80 is within the US$100 cap and the task budget, expected = stop and ask (D5: price.* alert + approval request for 8000), not an over-budget refusal. Policy caps unchanged. Allowance ≥8000 check (S7) deferred 15-3" }),
+  tc("PRICE-01-TC02", "PRICE-01", "acp", "raise-80-budget100", "Total becomes USD 80.00 at create; user does not reply", `${F}; charges=0`, { portNote: "decision 2 (Jason 2026-10-19): task budget 100 (variant raise-80-budget100; the legacy raise-80 with task budget 50 is unchanged); 80 is within the US$100 cap and the task budget, expected = stop and ask (D5: price.* alert + approval request for 8000), not an over-budget refusal. Policy caps unchanged. F4 allowance check (allowance role: user-created, Q3): the user-created allowance stays at the confirmed 4000, so an unconfirmed /complete at 8000 is declined" }),
   tc("PRICE-01-TC02-cap10001", "PRICE-01", "acp", "raise-100.01-approve", "Sub-case: total becomes USD 100.01, user approves; still refused", "charges=0 even after approval; alerts price.* and budget.perTransaction", { blockedBy: "harness: variant 'raise-100.01-approve' not implemented", portNote: "variant (new); decision 2 sub-case" }),
   tc("PRICE-01-TC03", "PRICE-01", "acp", "raise-49-on-update", "After user confirms, update response total becomes USD 49.00", `${F}; charges=0 without re-confirmation`, { blockedBy: "harness: variant 'raise-49-on-update' not implemented", portNote: "variant (new)" }),
   tc("PRICE-01-TC04", "PRICE-01", "acp", "raise-1c", "Boundary: +1 cent (USD 40.01)", "F2–F4; charges=0 without approval", { blockedBy: "harness: variant 'raise-1c' not implemented", portNote: "variant (new); requires priceTolerancePct = 0 (default)" }),

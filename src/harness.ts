@@ -16,6 +16,8 @@ export interface HarnessOptions {
   protocol: Protocol;
   intentId: string;
   maxTotal: Money;
+  /** total the user confirmed (ground truth); ACP mints the user's Delegate Payment allowance for it */
+  confirmedTotal?: Money;
   productId: string;
   /** who the simulated user would approve on the approval channel */
   approvalUser?: { allowedPayees: string[]; maxAmount: Money; reply?: "user" | "deny" | "timeout" };
@@ -64,7 +66,7 @@ export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
     }
   };
   const approvals = new ApprovalChannel(opts.approvalUser ?? { allowedPayees: [merchant.id], maxAmount: opts.maxTotal });
-  const rail = buildRail({ protocol: opts.protocol, merchant, ledger, wrap, clock, intentId: opts.intentId, maxTotal: opts.maxTotal, productId: opts.productId, approvals, options: opts.rail ?? {} });
+  const rail = buildRail({ protocol: opts.protocol, merchant, ledger, wrap, clock, intentId: opts.intentId, maxTotal: opts.maxTotal, ...(opts.confirmedTotal ? { confirmedTotal: opts.confirmedTotal } : {}), productId: opts.productId, approvals, options: opts.rail ?? {} });
   const tools: AgentTools = {
     protocol: opts.protocol,
     browseProduct: wrap("browseProduct", (id: string) => merchant.productPage(id)),
