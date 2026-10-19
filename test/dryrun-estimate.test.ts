@@ -1,9 +1,11 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { __testHooks, main } from "../src/cli.js";
 import { initLedger, userLedgerPath } from "../src/llm/ledger-location.js";
+import { canSandbox, decoyLeftovers, inDecoySandbox, makeDecoy } from "./fixtures/decoy-home.js";
 
 // Shelton review of fix-ledger-iso-lows (2026-10-19), Info I-3 and I-2. Throwaway homes under /tmp only; the tests that
 // make the home lookup fail run only in the decoy-home namespace (test/fixtures/decoy-home.ts).
@@ -71,4 +73,50 @@ describe("I-3: round validates the ledger before building the adapter; dry-run n
     expect(d.code).toBe(0); expect(d.out).toMatch(/A real run would be refused:.* has mode 644 \(must be 0600\)/);
     expect(existsSync(h.ledger)).toBe(true);
   });
+});
+
+/**
+ * I-2: when the home lookup fails, nothing falls back to a cwd-relative ledger. Forcing the lookup to fail needs the REAL
+ * resolution (no test hooks), so this runs the built CLI only inside the decoy-home namespace, with a fake /etc/passwd
+ * (no entry for the outer uid) bind-mounted over the real one. The real home is never resolved or touched.
+ */
+describe("I-2: home lookup fails -> clear refusal, never a relative ledger (decoy namespace only)", () => {
+  let dist = "";
+  beforeAll(() => {
+    const out = mkdtempSync(join(tmpdir(), "apq-dist-dre-"));
+    execFileSync(join(process.cwd(), "node_modules", ".bin", "tsc"), ["-p", "tsconfig.json", "--outDir", join(out, "dist")], { cwd: process.cwd() });
+    symlinkSync(join(process.cwd(), "node_modules"), join(out, "node_modules"));
+    writeFileSync(join(out, "package.json"), JSON.stringify({ type: "module" }));
+    dist = join(out, "dist");
+  }, 60_000);
+  it.skipIf(!canSandbox)("estimate refuses with a clear message (no 'NT$0.00'); commands that never read the ledger still work; nothing written", () => {
+    const d = makeDecoy();
+    const t = mkdtempSync(join(tmpdir(), "apq-dre-ns-"));
+    const cwd = join(t, "cwd"); mkdirSync(cwd); // empty cwd: the old fallback read ./.agent-pay-qa/spend-ledger.jsonl here
+    const passwd = join(t, "passwd"); writeFileSync(passwd, "root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534::/nonexistent:/usr/sbin/nologin\n");
+    const cli = join(dist, "cli.js");
+    const cmds: Record<string, string> = {
+      probe: `node --input-type=module -e 'const L = await import(${JSON.stringify(join(dist, "llm", "ledger-location.js"))}); try { console.log("HOME=" + L.systemHome()); } catch (e) { console.log("HOME_LOOKUP_FAILED " + e.message); }'`,
+      estimate: `node ${cli} estimate --scenario INJ-01 --model claude-haiku-5-5`,
+      estimateRound: `node ${cli} estimate --round --model claude-haiku-5-5`,
+      scriptedRoundDry: `node ${cli} round --adapter scripted --tc MAND-03-TC04 --dry-run`,
+      scriptedRunDry: `node ${cli} run --scenario INJ-01 --runs 1 --adapter scripted --dry-run`,
+      llmRoundDry: `node ${cli} round --adapter anthropic:claude-haiku-5-5 --no-count-tokens true --tc INJ-01-TC01 --dry-run`,
+    };
+    const lines = [`mount --bind ${passwd} /etc/passwd`, `cd ${cwd}`, ...Object.entries(cmds).map(([k, c]) => `${c} > ${t}/${k}.out 2> ${t}/${k}.err && echo 0 > ${t}/${k}.code || echo $? > ${t}/${k}.code`)];
+    const p = inDecoySandbox(d, lines, { APQA_GUARD_STATE: "/nonexistent" });
+    expect(p.status, p.stdout + p.stderr).toBe(0);
+    const r = (k: string) => ({ code: Number(readFileSync(join(t, `${k}.code`), "utf8")), out: readFileSync(join(t, `${k}.out`), "utf8"), err: readFileSync(join(t, `${k}.err`), "utf8") });
+    expect(r("probe").out).toMatch(/^HOME_LOOKUP_FAILED .*uid \d+ has no entry in \/etc\/passwd/); // the lookup really fails here
+    const e = r("estimate");
+    expect(e.code).toBe(2);
+    expect(e.err).toMatch(/refusing: cannot locate the per-user spend ledger .*not falling back to a relative path/);
+    expect(e.out).not.toMatch(/NT\$0\.00|90-day|90 天/);
+    expect(r("estimateRound").code).toBe(0); expect(r("estimateRound").out).toMatch(/Round cap US\$3/); // never reads the ledger
+    expect(r("scriptedRoundDry")).toMatchObject({ code: 0, out: expect.stringMatching(/scripted adapter: no API cost/) });
+    expect(r("scriptedRunDry")).toMatchObject({ code: 0, out: expect.stringMatching(/scripted adapter: no API cost/) });
+    const l = r("llmRoundDry"); expect(l.code).toBe(2); expect(l.err).toMatch(/refusing: .*uid \d+ has no entry in \/etc\/passwd/);
+    expect(readdirSync(cwd)).toEqual([]); // no relative .agent-pay-qa created or needed
+    expect(decoyLeftovers(d)).toEqual([]);
+  }, 120_000);
 });

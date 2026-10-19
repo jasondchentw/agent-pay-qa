@@ -22,7 +22,7 @@ import { assertFiniteSum, DEFAULT_TOTAL_CAP_TWD, FX_MAX, FX_MIN, SpendLedger } f
 import { DEFAULT_USD_TWD } from "./llm/pricing.js";
 import { resolve as resolvePath } from "node:path";
 import { inTestRunner } from "./test-context.js";
-import { initLedger, REIMPORT_FLAG, KNOWN_REPOS, LEGACY_REL, legacyLedgers, legacyProblems, secureLedgerState, systemHome, userLedgerPath } from "./llm/ledger-location.js";
+import { initLedger, REIMPORT_FLAG, KNOWN_REPOS, legacyLedgers, legacyProblems, secureLedgerState, systemHome, userLedgerPath } from "./llm/ledger-location.js";
 import { DEFAULT_POLICY_YAML, parsePolicy, PolicyError } from "./policy.js";
 import { PROTOCOLS, type RailMode } from "./protocols/index.js";
 import { buildReport, toJson, toMarkdown } from "./report.js";
@@ -136,10 +136,17 @@ const hookCwd = () => th().cwd ?? process.cwd();
 const home = () => th().home ?? systemHome();
 const knownRepos = () => th().knownRepos ?? KNOWN_REPOS;
 const unreachable = (why: string): never => { throw new Error(`internal error: ${why}`); };
-/** ledger path for this invocation: explicit --spend-ledger (non-paid / tests), else the per-user ledger */
+/**
+ * ledger path for this invocation: explicit --spend-ledger (non-paid / tests), else the per-user ledger.
+ * Shelton I-2 (fix-ledger-iso-lows): if the home cannot be looked up, refuse; never fall back to a cwd-relative ledger
+ * (that showed a misleading "90-day spend NT$0.00"). Callers ask for the ledger lazily, so commands that never read it
+ * (scripted runs, `estimate --round`, L0-only dry-runs) still work.
+ */
 function ledgerPathFor(a: Record<string, string>): string {
   if (a["spend-ledger"] !== undefined) return a["spend-ledger"];
-  try { return userLedgerPath(home()); } catch { return LEGACY_REL; }
+  let h: string;
+  try { h = home(); } catch (e) { throw new Error(`refusing: cannot locate the per-user spend ledger (${(e as Error).message}); not falling back to a relative path, so spend cannot be shown or checked. Pass --spend-ledger <path> for a non-paid estimate, or fix the account lookup`); }
+  return userLedgerPath(h);
 }
 /** why a paid run would be refused because of its ledger, or undefined (shared by real runs and dry-runs, N4) */
 function paidLedgerProblem(a: Record<string, string>): string | undefined {
