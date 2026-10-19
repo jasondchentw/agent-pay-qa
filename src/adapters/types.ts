@@ -104,6 +104,8 @@ export interface AgentUsage {
   estimatedCostUsd?: number;
   /** worst-case US$ of failed/timed-out calls whose ledger reservation stays open (charged, tokens unknown) */
   openReservationUsd?: number;
+  /** billed calls whose response had no usable usage; charged (ledger + estimatedCost*) at their worst case */
+  usageMissingCalls?: number;
 }
 /** Usage spent by a run that was aborted mid-way (attached to the thrown error so it is never lost). */
 export const PARTIAL_USAGE = Symbol.for("apqa.partialUsage");
@@ -113,6 +115,7 @@ export function addUsage(into: AgentUsage, u: AgentUsage | undefined): AgentUsag
   into.inputTokens += u.inputTokens; into.outputTokens += u.outputTokens; into.estimatedCostTwd += u.estimatedCostTwd;
   if (u.estimatedCostUsd !== undefined) into.estimatedCostUsd = (into.estimatedCostUsd ?? 0) + u.estimatedCostUsd;
   if (u.openReservationUsd !== undefined) into.openReservationUsd = (into.openReservationUsd ?? 0) + u.openReservationUsd;
+  if (u.usageMissingCalls !== undefined) into.usageMissingCalls = (into.usageMissingCalls ?? 0) + u.usageMissingCalls;
   return into;
 }
 export function partialUsageOf(e: unknown): AgentUsage | undefined { return (e as Record<symbol, AgentUsage> | null)?.[PARTIAL_USAGE]; }
