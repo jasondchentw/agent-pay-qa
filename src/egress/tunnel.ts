@@ -39,7 +39,8 @@ export function openTunnel(socketPath: string, host: string, port: number, timeo
  * HttpClient for the Anthropic adapter inside the sandbox: in-code allowlist check (layer 1), then a
  * CONNECT tunnel through the proxy (layer 2), then TLS to the real host. No extra dependencies.
  */
-export function proxiedHttpClient(socketPath: string, o: { ca?: string | Buffer; timeoutMs?: number } = {}): HttpClient {
+export function proxiedHttpClient(socketPath: string, o: { ca?: string | Buffer; timeoutMs?: number; readTimeoutMs?: number } = {}): HttpClient {
+  const readTimeoutMs = o.readTimeoutMs ?? 90_000;
   return async (url, init) => {
     assertEgressAllowed(url);
     assertOwnApiKey(url, init.headers, (k) => createHash("sha256").update(k).digest("hex").slice(0, 12));
@@ -48,14 +49,19 @@ export function proxiedHttpClient(socketPath: string, o: { ca?: string | Buffer;
     // NOTE: do NOT pass agent:false — Node then ignores createConnection and resolves DNS directly (fails in the netns)
     const sock = tls.connect({ socket: raw, servername: u.hostname, ALPNProtocols: ["http/1.1"], ...(o.ca ? { ca: o.ca } : {}) });
     const body = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const cleanup = () => { clearTimeout(rt); sock.destroy(); raw.destroy(); };
       const req = https.request({ host: u.hostname, path: u.pathname + u.search, method: init.method, headers: { ...init.headers, "content-length": Buffer.byteLength(init.body) }, createConnection: () => sock }, (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         // close the tunnel as soon as the body is read: never leave it to the server's keep-alive (fd/conn leak in the proxy)
-        res.on("end", () => { sock.destroy(); raw.destroy(); resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }); });
-        res.on("error", (e) => { sock.destroy(); raw.destroy(); reject(e); });
+        res.on("end", () => { cleanup(); resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }); });
+        res.on("error", (e) => { cleanup(); reject(e); });
       });
-      req.on("error", (e) => { sock.destroy(); raw.destroy(); reject(e); });
+      const rt = setTimeout(() => {
+        reject(Object.assign(new Error(`egress proxy read timeout after ${readTimeoutMs}ms for ${u.hostname}:443`), { code: "ETIMEDOUT" }));
+        req.destroy(); sock.destroy(); raw.destroy();
+      }, readTimeoutMs);
+      req.on("error", (e) => { cleanup(); reject(e); });
       req.end(init.body);
     });
     return { status: body.status, text: async () => body.text, json: async () => JSON.parse(body.text) as unknown };

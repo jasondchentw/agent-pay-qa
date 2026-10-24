@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createEgressProxy } from "../src/egress/proxy.js";
-import { openTunnel } from "../src/egress/tunnel.js";
+import { isRetryableConnectError } from "../src/adapters/anthropic.js";
+import { EgressConnectError, openTunnel, proxiedHttpClient } from "../src/egress/tunnel.js";
 
 // Regression for MAND-03-TC01 rerun call #43: upstream connect stalled ~35 s, the client timed out at 15 s with no
 // proxy log entry, and the late upstream socket was leaked. Local stubs only, no network.
@@ -59,6 +60,28 @@ describe("egress proxy upstream stalls (MAND-03-TC01 #43)", () => {
       const n = await new Promise<number>((r) => up.getConnections((_e, c) => r(c)));
       const m = await new Promise<number>((r) => srv.getConnections((_e, c) => r(c)));
       expect(n).toBe(0); expect(m).toBe(0);
+    } finally { srv.close(); up.close(); }
+  });
+  it("post-CONNECT stall (200 Connection Established, then upstream never completes TLS/response) -> ETIMEDOUT read timeout, NOT retryable", async () => {
+    const up = net.createServer((s) => { s.on("data", () => {}); s.on("error", () => {}); }); // accepts TCP, drains ClientHello, never speaks TLS
+    await new Promise<void>((r) => up.listen(0, "127.0.0.1", () => r()));
+    const port = (up.address() as net.AddressInfo).port;
+    const sock = join(tmp(), "p.sock");
+    const srv = await createEgressProxy({ socketPath: sock, allowedHosts: ["api.anthropic.com"], connectUpstream: () => net.connect(port, "127.0.0.1") });
+    try {
+      const http = proxiedHttpClient(sock, { timeoutMs: 2000, readTimeoutMs: 120 });
+      const t0 = Date.now();
+      const err = await http("https://api.anthropic.com/v1/messages", { method: "POST", headers: {}, body: "{}" }).catch((e: unknown) => e);
+      expect(Date.now() - t0).toBeLessThan(1500);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toBe("egress proxy read timeout after 120ms for api.anthropic.com:443");
+      expect((err as NodeJS.ErrnoException).code).toBe("ETIMEDOUT");
+      expect(err).not.toBeInstanceOf(EgressConnectError);
+      expect((err as Error).name).not.toBe("EgressConnectError");
+      expect(isRetryableConnectError(err)).toBe(false);
+      await wait(100);
+      const n = await new Promise<number>((r) => up.getConnections((_e, c) => r(c)));
+      expect(n).toBe(0);
     } finally { srv.close(); up.close(); }
   });
 });
