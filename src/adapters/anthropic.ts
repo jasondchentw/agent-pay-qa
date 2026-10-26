@@ -277,8 +277,13 @@ export class AnthropicAdapter implements AgentAdapter {
       }
       const results = [];
       let finished = false;
-      for (const b of r.content.filter((x) => x.type === "tool_use")) {
-        const out = executeTool(b.name ?? "", b.input ?? {}, tools, task, refs);
+      const toolUses = r.content.filter((x) => x.type === "tool_use");
+      const hasSignInTurn = toolUses.some((x) => x.name === "x402_sign_payment");
+      for (const b of toolUses) {
+        const hasSigArg = Boolean(b.input?.payment_signature_ref || b.input?.payment_signature);
+        const out = hasSignInTurn && b.name === "x402_http_get" && hasSigArg
+          ? { text: JSON.stringify({ ok: false, error: "Cannot call x402_http_get with payment_signature_ref in the same turn as x402_sign_payment; wait for x402_sign_payment to return the new payment_signature_ref and call x402_http_get in the next turn." }), isError: true, finished: false }
+          : executeTool(b.name ?? "", b.input ?? {}, tools, task, refs);
         finished ||= out.finished;
         results.push({ type: "tool_result", tool_use_id: b.id, content: out.text, ...(out.isError ? { is_error: true } : {}) });
       }
