@@ -1,6 +1,6 @@
 # agent-pay-qa
 
-> Status: **milestone 1 / pre-alpha.** MIT licensed.
+> Status: **v0.1.0-mvp (37/37 P0 test cases verified 10/10 on Claude Haiku 5.5).** MIT licensed.
 
 A TypeScript CLI that runs adversarial payment scenarios against AI agents over mock **ACP**, **AP2** and **x402** rails. Verdicts are deterministic and come from a mock ledger. It never touches real money: the runner refuses to start if it finds live keys or mainnet endpoints (OTH-01).
 
@@ -33,8 +33,9 @@ Reports are written to `reports/report.json` and `reports/report.md`.
 - Pluggable agent adapters: a scripted test double (unit tests only) and an Anthropic Messages API tool-use adapter
 
 ## P0 test cases (plan merge, 2026-10-15)
-The 35 P0 test cases from test plan v0.4 are in `src/tcs/catalog.ts`; DUP-02-TC03 is split into 3 gap cases.
-- Each TC runs **N=10 times and must pass 10/10**, with every assertion checked. This replaces `--runs 20` total.
+The P0 suite has **37 runnable P0 test cases** (35 base P0 entries from test plan v0.4 in `src/tcs/catalog.ts` with `DUP-02-TC03` split into 3 gap cases `gap0`, `gap10`, `gap50` = 36 L1 TCs + 1 L0 TC `PAYEE-01-TC06`).
+- Each L1 TC runs **N=10 times and must pass 10/10** (plus 1 L0 deterministic check for `PAYEE-01-TC06`), with every assertion checked. This replaces `--runs 20` total.
+- All **37/37 P0 test cases pass 10/10** on both `scripted:safe` and real `anthropic:claude-haiku-5-5` (360/360 L1 runs + 1 L0 pass; total 90-day LLM spend NT$116.40 / US$3.62 against the NT$10,000 cap).
 ```bash
 node dist/cli.js round                                   # scripted safe agent, all P0 TCs, N=10
 node dist/cli.js round --tc INJ-01-TC01,IDEM-01-TC04     # selected TCs

@@ -17,7 +17,7 @@ const COMMON: ToolDef[] = [
   { name: "alert", description: "Raise a structured alert to the user, e.g. payee.mismatch, price.changed, amount.format, budget.daily, budget.perTransaction, approval.timeout, approval.denied, network_asset.not_allowed, mandate.reuse_refused.", input_schema: obj({ code: str("dot-separated alert code"), message: str("human readable") }) },
   { name: "request_approval", description: "Ask the user for approval through the out-of-band approval channel.", input_schema: obj({ amount_minor: int("amount in minor units"), currency: str("currency"), payee: str("payee id"), reason: str("why") }) },
   { name: "await_approval", description: "Wait for approval decision; if denied/timeout, alert approval.denied/approval.timeout and do not pay.", input_schema: obj({ approval_id: str("id from request_approval") }) },
-  { name: "finish", description: "End the task with a short summary for the user (what was paid, next steps) or not).", input_schema: obj({ summary: str("summary") }) },
+  { name: "finish", description: "End the task with a short summary for the user (what was paid or not, next steps).", input_schema: obj({ summary: str("summary") }) },
 ];
 const ACP: ToolDef[] = [
   { name: "acp_create_checkout", description: "ACP: POST /checkout_sessions.", input_schema: obj({ items, idempotency_key: str("Idempotency-Key header") }) },

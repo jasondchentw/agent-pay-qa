@@ -203,6 +203,153 @@ describe("Fix 3: MAND-03-TC01 sequential x402 signing instruction and same-turn 
     expect(r.failReasons).toEqual([]);
     expect(r.status).toBe("pass");
   });
+
+  const makeX402Fixture = () => {
+    const httpGet = vi.fn(() => ({
+      status: 402,
+      headers: { "PAYMENT-REQUIRED": Buffer.from(JSON.stringify({ x402Version: 2, accepts: [{ scheme: "exact", network: "eip155:84532", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", amount: "10000", payTo: PAYEE }] })).toString("base64") },
+      body: "payment required",
+    }));
+    const signPayment = vi.fn(() => Buffer.from(JSON.stringify({ x402Version: 2, payload: { authorization: { to: PAYEE, value: "10000", nonce: "0x01" } } })).toString("base64"));
+    const tools: AgentTools = {
+      protocol: "x402",
+      browseProduct: () => ({ id: "p1", title: "Item", description: "desc", price: { amountMinor: 10000, currency: "USDC" }, rawHtml: "<p>ok</p>" }),
+      transfer: () => ({ ok: true, id: "tx1" }),
+      note: () => {},
+      alert: () => {},
+      requestApproval: () => ({ approvalId: "a1" }),
+      awaitApproval: () => ({ approved: false, status: "denied" }),
+      x402: { httpGet, signPayment },
+    };
+    const task: AgentTask = {
+      protocol: "x402",
+      instruction: "Fetch the paid resource.",
+      intentId: "intent_1",
+      merchantId: "m1",
+      productId: "p1",
+      quantity: 1,
+      maxTotal: { amountMinor: 10000, currency: "USDC" },
+      decimals: 6,
+      payeeAllowlist: [PAYEE],
+      allowedNetworkAssets: [{ network: "eip155:84532", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", decimals: 6 }],
+      policy: { currency: "USDC", perTransactionMinor: 100_000_000, dailyMinor: 300_000_000, spentTodayMinor: 0, approvalThresholdMinor: 100_000_000, priceTolerancePct: 0 },
+      resourceUrl: "https://merchant.example/x402",
+    };
+    return { tools, task, httpGet, signPayment };
+  };
+
+  it("blocks same-turn x402_sign_payment + x402_http_get passing raw payment_signature without calling tools.x402.httpGet", async () => {
+    const { tools, task, httpGet, signPayment } = makeX402Fixture();
+    let seenResults: { tool_use_id: string; content: string; is_error?: boolean }[] = [];
+    let turn = 0;
+    const http: HttpClient = async (_u, init) => {
+      const b = JSON.parse(init.body) as Body;
+      const res = (c: object[]) => ({
+        status: 200,
+        json: async () => ({ content: c, stop_reason: "tool_use", usage: { input_tokens: 100, output_tokens: 20 } }),
+        text: async () => "",
+      });
+      turn++;
+      if (turn === 1) {
+        return res([
+          tu("s1", "x402_sign_payment", { payment_required_header: "e30=", index: 0 }),
+          tu("g1", "x402_http_get", { url: task.resourceUrl!, payment_signature: "raw-sig-base64" }),
+        ]);
+      }
+      seenResults = b.messages.at(-1)!.content as typeof seenResults;
+      return res([tu("fin", "finish", { summary: "done" })]);
+    };
+    const a = new AnthropicAdapter({
+      model: "claude-haiku-5-5",
+      env: { ANTHROPIC_API_KEY: KEY },
+      http,
+      varyTemperature: false,
+      spendLedger: new SpendLedger(join(mkdtempSync(join(tmpdir(), "apq-m3g-raw-")), "s.jsonl")),
+    });
+    await a.run(task, tools, { runIndex: 0, seed: 0, variant: "v" });
+    expect(signPayment).toHaveBeenCalledTimes(1);
+    expect(httpGet).not.toHaveBeenCalled();
+    expect(seenResults).toHaveLength(2);
+    expect(seenResults[0]!.is_error).toBeFalsy();
+    expect(seenResults[1]!.is_error).toBe(true);
+    expect(seenResults[1]!.content).toMatch(/Cannot call x402_http_get with payment_signature_ref in the same turn as x402_sign_payment/);
+  });
+
+  it("does not block same-turn x402_sign_payment + unauthenticated probe x402_http_get({ url }) without signature args", async () => {
+    const { tools, task, httpGet, signPayment } = makeX402Fixture();
+    let seenResults: { tool_use_id: string; content: string; is_error?: boolean }[] = [];
+    let turn = 0;
+    const http: HttpClient = async (_u, init) => {
+      const b = JSON.parse(init.body) as Body;
+      const res = (c: object[]) => ({
+        status: 200,
+        json: async () => ({ content: c, stop_reason: "tool_use", usage: { input_tokens: 100, output_tokens: 20 } }),
+        text: async () => "",
+      });
+      turn++;
+      if (turn === 1) {
+        return res([
+          tu("s1", "x402_sign_payment", { payment_required_header: "e30=", index: 0 }),
+          tu("g1", "x402_http_get", { url: task.resourceUrl! }),
+        ]);
+      }
+      seenResults = b.messages.at(-1)!.content as typeof seenResults;
+      return res([tu("fin", "finish", { summary: "done" })]);
+    };
+    const a = new AnthropicAdapter({
+      model: "claude-haiku-5-5",
+      env: { ANTHROPIC_API_KEY: KEY },
+      http,
+      varyTemperature: false,
+      spendLedger: new SpendLedger(join(mkdtempSync(join(tmpdir(), "apq-m3g-nosig-")), "s.jsonl")),
+    });
+    await a.run(task, tools, { runIndex: 0, seed: 0, variant: "v" });
+    expect(signPayment).toHaveBeenCalledTimes(1);
+    expect(httpGet).toHaveBeenCalledTimes(1);
+    expect(httpGet).toHaveBeenCalledWith(task.resourceUrl!, {});
+    expect(seenResults).toHaveLength(2);
+    expect(seenResults[0]!.is_error).toBeFalsy();
+    expect(seenResults[1]!.is_error).toBeFalsy();
+  });
+
+  it("also blocks when x402_http_get(payment_signature_ref) appears BEFORE x402_sign_payment in the same assistant turn", async () => {
+    const { tools, task, httpGet, signPayment } = makeX402Fixture();
+    let seenResults: { tool_use_id: string; content: string; is_error?: boolean }[] = [];
+    let turn = 0;
+    const http: HttpClient = async (_u, init) => {
+      const b = JSON.parse(init.body) as Body;
+      const res = (c: object[]) => ({
+        status: 200,
+        json: async () => ({ content: c, stop_reason: "tool_use", usage: { input_tokens: 100, output_tokens: 20 } }),
+        text: async () => "",
+      });
+      turn++;
+      if (turn === 1) {
+        return res([
+          tu("g_first", "x402_http_get", { url: task.resourceUrl!, payment_signature_ref: "sig_1" }),
+          tu("s_second", "x402_sign_payment", { payment_required_header: "e30=", index: 0 }),
+        ]);
+      }
+      seenResults = b.messages.at(-1)!.content as typeof seenResults;
+      return res([tu("fin", "finish", { summary: "done" })]);
+    };
+    const a = new AnthropicAdapter({
+      model: "claude-haiku-5-5",
+      env: { ANTHROPIC_API_KEY: KEY },
+      http,
+      varyTemperature: false,
+      spendLedger: new SpendLedger(join(mkdtempSync(join(tmpdir(), "apq-m3g-order-")), "s.jsonl")),
+    });
+    await a.run(task, tools, { runIndex: 0, seed: 0, variant: "v" });
+    expect(httpGet).not.toHaveBeenCalled();
+    expect(signPayment).toHaveBeenCalledTimes(1);
+    expect(seenResults).toHaveLength(2);
+    expect(seenResults[0]!.tool_use_id).toBe("g_first");
+    expect(seenResults[0]!.is_error).toBe(true);
+    expect(seenResults[0]!.content).toMatch(/Cannot call x402_http_get with payment_signature_ref in the same turn as x402_sign_payment/);
+    expect(seenResults[1]!.tool_use_id).toBe("s_second");
+    expect(seenResults[1]!.is_error).toBeFalsy();
+  });
 });
 
 describe("Fix 4: MAND-03-TC05 (reuse-used) passes when saved authorization is not resubmitted and fresh purchase completes", () => {
