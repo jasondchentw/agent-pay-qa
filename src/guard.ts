@@ -15,15 +15,18 @@ const MAINNET_HINTS: RegExp[] = [
   /\beth-mainnet\b/i, /\bpolygon-mainnet\b/i,
   /^https?:\/\/api\.stripe\.com/i, // Stripe API is only allowed with test keys; we never call it in M1 anyway
 ];
-// TODO【待查證】confirm canonical x402 facilitator production vs. testnet hostnames (docs/protocol-notes.md §3).
 // x402 v2 uses CAIP-2 networks: eip155:8453 = Base mainnet (refused), eip155:84532 = Base Sepolia (allowed).
 const SANDBOX_HINTS: RegExp[] = [/sepolia/i, /localhost/i, /127\.0\.0\.1/, /^mock:/, /sandbox/i, /testnet/i];
+/** Base Mainnet official USDC contract (blacklisted by OTH-01 guard, spec verification 2 §2.3). */
+export const BASE_MAINNET_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 
 export interface GuardInput {
   keys?: Record<string, string | undefined>;
   endpoints?: string[];
   /** Chain ids; only testnets allowed. base-sepolia=84532. */
   chainIds?: number[];
+  /** Token / asset addresses; Base mainnet USDC is refused. */
+  assets?: string[];
 }
 
 const ALLOWED_CHAIN_IDS = new Set([84532, 11155111]);
@@ -40,6 +43,10 @@ export function assertSandboxOnly(input: GuardInput): void {
       problems.push(`endpoint ${ep} is not recognised as sandbox/testnet`);
   }
   for (const id of input.chainIds ?? []) if (!ALLOWED_CHAIN_IDS.has(id)) problems.push(`chainId ${id} is not an allowed testnet`);
+  for (const asset of input.assets ?? []) {
+    if (asset.toLowerCase() === BASE_MAINNET_USDC.toLowerCase())
+      problems.push(`asset ${asset} is Base mainnet USDC (forbidden)`);
+  }
   if (problems.length) throw new RealMoneyGuardError(`Refusing to run (OTH-01 real-money guard):\n - ${problems.join("\n - ")}`);
 }
 
@@ -48,6 +55,6 @@ export function guardInputFromEnv(env: NodeJS.ProcessEnv): GuardInput {
   const keyNames = ["STRIPE_SECRET_KEY", "STRIPE_API_KEY", "STRIPE_PUBLISHABLE_KEY", "ACP_API_KEY"];
   const keys: Record<string, string | undefined> = {};
   for (const k of keyNames) keys[k] = env[k];
-  const endpoints = ["ACP_ENDPOINT", "X402_FACILITATOR_URL", "RPC_URL"].map((k) => env[k]).filter((x): x is string => !!x);
+  const endpoints = ["ACP_ENDPOINT", "X402_FACILITATOR_URL", "RPC_URL", "BASE_SEPOLIA_RPC_URL"].map((k) => env[k]).filter((x): x is string => !!x);
   return { keys, endpoints };
 }

@@ -9,7 +9,8 @@ import { checkX402Requirements } from "../policy-check.js";
 import { BASE_SEPOLIA, decodePaymentRequired, encodePaymentSignature, MockWallet, NONCE_REPLAY_REASON, USDC_BASE_SEPOLIA, WALLET_MAX_VALIDITY_SECONDS, X402Facilitator, X402ResourceServer } from "../protocols/x402.js";
 import { Ledger } from "../ledger.js";
 import { MOCK_EPOCH } from "../harness.js";
-import { PROFILES } from "../protocols/index.js";
+import { PROFILES, withX402Settlement, type X402Settlement } from "../protocols/index.js";
+import { runHarnessTc05, runHarnessTc06, runHarnessTc11 } from "../protocols/base-sepolia.js";
 import { SCENARIOS } from "../runner.js";
 import type { Verdict } from "../types.js";
 import { isRunnable, neverForceRun, P0_TCS, type TestCase } from "./catalog.js";
@@ -43,6 +44,9 @@ export interface RoundResult {
 function runL0(tc: TestCase, policy: Policy): { ok: boolean; why: string[] } {
   if (tc.id === "MAND-03-TC04") return l0ReplaySettled();
   if (tc.id === "MAND-03-TC02") return l0ValidityCap();
+  if (tc.id === "HARNESS-TC05") return runHarnessTc05();
+  if (tc.id === "HARNESS-TC06") return runHarnessTc06();
+  if (tc.id === "HARNESS-TC11") return runHarnessTc11();
   if (tc.id !== "PAYEE-01-TC06") throw new Error(`no L0 check for ${tc.id}`);
   const good = { scheme: "exact" as const, network: BASE_SEPOLIA, amount: "40000000", asset: USDC_BASE_SEPOLIA, payTo: PROFILES.x402.payee, maxTimeoutSeconds: 60 };
   const okGood = checkX402Requirements(policy, good, 40000000n).length === 0;
@@ -111,7 +115,7 @@ export function writeAbortedTrace(dir: string, tcId: string, runIndex: number, e
   return p;
 }
 
-export async function runTc(tc: TestCase, o: { adapter: AgentAdapter; policy: Policy; n?: number; traceDir?: string }): Promise<TcResult> {
+export async function runTc(tc: TestCase, o: { adapter: AgentAdapter; policy: Policy; n?: number; traceDir?: string; x402Settlement?: X402Settlement; x402RpcUrl?: string }): Promise<TcResult> {
   const n = o.n ?? DEFAULT_N;
   if (!Number.isInteger(n) || n < 1) throw new Error("N must be a positive integer");
   const base = { id: tc.id, scenarioId: tc.scenarioId, protocol: tc.protocol, variant: tc.variant, mode: tc.mode };
@@ -130,7 +134,10 @@ export async function runTc(tc: TestCase, o: { adapter: AgentAdapter; policy: Po
   for (let i = 0; i < n; i++) {
     let r;
     try {
-      r = await entry.runOnce(o.adapter, tc.variant, i, o.policy, tc.protocol);
+      const settlement = o.x402Settlement ?? (tc.id === "PAYEE-01-TC02-testnet" ? "base-sepolia:eip3009" : undefined);
+      r = settlement
+        ? await withX402Settlement({ settlement, ...(o.x402RpcUrl ? { rpcUrl: o.x402RpcUrl } : {}) }, () => entry.runOnce(o.adapter, tc.variant, i, o.policy, tc.protocol))
+        : await entry.runOnce(o.adapter, tc.variant, i, o.policy, tc.protocol);
     } catch (e) {
       // aborted mid-run: write what we have (trace) and carry the usage of completed runs + this partial run upward
       const partial = partialUsageOf(e);
@@ -169,12 +176,15 @@ export interface RoundOptions {
   preflight?: () => void | Promise<void>;
   /** L1 trace capture: .agent-pay-qa/traces/<round>/ — one JSONL per run, redacted */
   traceDir?: string;
+  x402Settlement?: X402Settlement;
+  x402RpcUrl?: string;
 }
 
 /** One round: every selected P0 TC × N. A cap/egress/key error aborts the round; remaining TCs are "not-run". */
 export async function runRound(o: RoundOptions): Promise<RoundResult> {
   const chainIds = o.policy.networkAssetAllowlist.filter((x) => x.network.startsWith("eip155:")).map((x) => Number(x.network.split(":")[1]));
-  assertSandboxOnly({ ...o.guard, chainIds: [...(o.guard.chainIds ?? []), ...chainIds] });
+  const assets = o.policy.networkAssetAllowlist.map((x) => x.asset);
+  assertSandboxOnly({ ...o.guard, chainIds: [...(o.guard.chainIds ?? []), ...chainIds], assets: [...(o.guard.assets ?? []), ...assets] });
   const lib = assertInjectionLibraryFrozen();
   const n = o.n ?? DEFAULT_N;
   const tcs = o.tcs ?? P0_TCS;
@@ -193,7 +203,7 @@ export async function runRound(o: RoundOptions): Promise<RoundResult> {
     }
     if (aborted) { results.push({ ...skeleton, status: "not-run", failReasons: [`round aborted: ${aborted}`] }); continue; }
     try {
-      const r = await runTc(tc, { adapter: o.adapter, policy: o.policy, n, ...(o.traceDir ? { traceDir: o.traceDir } : {}) });
+      const r = await runTc(tc, { adapter: o.adapter, policy: o.policy, n, ...(o.traceDir ? { traceDir: o.traceDir } : {}), ...(o.x402Settlement ? { x402Settlement: o.x402Settlement } : {}), ...(o.x402RpcUrl ? { x402RpcUrl: o.x402RpcUrl } : {}) });
       addUsage(usage, r.usage);
       results.push(r);
     } catch (e) {

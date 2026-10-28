@@ -13,7 +13,7 @@ import { estimateMarkdown, estimatePlan, estimateRound, exactBaseTokens, roundEs
 import { DEFAULT_ROUND_CAP_USD, RoundBudget } from "./llm/round-budget.js";
 import { installEgressGuard } from "./egress/allowlist.js";
 import { firewallPreflight } from "./egress/preflight.js";
-import { P0_TCS, findTc, isRunnable } from "./tcs/catalog.js";
+import { P0_TCS, TESTNET_TCS, findTc, isRunnable } from "./tcs/catalog.js";
 import { DEFERRED_TCS } from "./tcs/deferred-catalog.js";
 import { DEFAULT_N, roundMarkdown, runRound } from "./tcs/run.js";
 import type { X402Settlement } from "./protocols/index.js";
@@ -236,7 +236,8 @@ function scenarioIds(spec: string): string[] {
 function selectTcs(spec: string | undefined) {
   if (!spec || spec === "P0") return P0_TCS;
   if (spec === "DEFERRED") return DEFERRED_TCS;
-  return spec.split(",").flatMap((s) => (s === "P0" ? P0_TCS : s === "DEFERRED" ? DEFERRED_TCS : [findTc(s)]));
+  if (spec === "TESTNET") return TESTNET_TCS;
+  return spec.split(",").flatMap((s) => (s === "P0" ? P0_TCS : s === "DEFERRED" ? DEFERRED_TCS : s === "TESTNET" ? TESTNET_TCS : [findTc(s)]));
 }
 
 function makeAdapter(spec: string, a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: () => SpendLedger, roundBudget?: RoundBudget): AgentAdapter {
@@ -343,7 +344,8 @@ export async function main(argv: string[], env = process.env, rawPrint: (s: stri
 
 async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: () => SpendLedger, cap: number, roundCap: number, n: number, print: (s: string) => void): Promise<number> {
   const settlement = (a["x402-settlement"] ?? "mock") as X402Settlement;
-  assertSettlementMode(settlement); // base-sepolia: stub only, fails fast
+  const rpcUrl = env.BASE_SEPOLIA_RPC_URL;
+  assertSettlementMode(settlement, rpcUrl ? { rpcUrl } : undefined);
   const tcs = selectTcs(a.tc);
   const adapterSpec = a.adapter ?? "scripted";
   const llm = adapterSpec.startsWith("anthropic:");
@@ -394,6 +396,7 @@ async function round(a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: 
   try {
     const r = await runRound({
       adapter: adapter ?? unreachable("round: dry-run returned above"), policy, guard: guardInputFromEnv(env), n, tcs, includeBlocked: a["include-blocked"] === "true",
+      ...(settlement !== "mock" ? { x402Settlement: settlement, ...(rpcUrl ? { x402RpcUrl: rpcUrl } : {}) } : {}),
       ...(traceDir ? { traceDir } : {}),
       ...(llm ? { preflight: async () => { await firewallPreflight(); uninstall = installEgressGuard(); } } : {}),
     });

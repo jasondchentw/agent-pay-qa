@@ -10,6 +10,15 @@ const fp = (k: string) => createHash("sha256").update(k).digest("hex").slice(0, 
  * base-sepolia RPC is intentionally NOT listed: real settlement is a later optional mode.
  */
 export const EGRESS_ALLOWLIST: readonly { host: string; port: number }[] = [{ host: "api.anthropic.com", port: 443 }];
+/** Base Sepolia RPC hosts permitted ONLY when chain mode is explicitly enabled (D3, J9). Never in KEY_DESTINATIONS. */
+export const BASE_SEPOLIA_RPC_ALLOWLIST: readonly { host: string; port: number }[] = [
+  { host: "sepolia.base.org", port: 443 },
+  { host: "sepolia-sequencer.base.org", port: 443 },
+];
+export const EGRESS_ALLOWLIST_WITH_BASE_SEPOLIA: readonly { host: string; port: number }[] = [
+  ...EGRESS_ALLOWLIST,
+  ...BASE_SEPOLIA_RPC_ALLOWLIST,
+];
 export class EgressBlocked extends Error { override name = "EgressBlocked"; }
 
 export function assertEgressAllowed(target: string | URL, allow = EGRESS_ALLOWLIST): void {

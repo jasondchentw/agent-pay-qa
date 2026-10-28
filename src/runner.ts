@@ -96,7 +96,8 @@ export async function runScenario(opts: RunOptions): Promise<ScenarioResult> {
 async function runAssignments(opts: RunOptions & { protocol: Protocol }, assignments: Assignment[]): Promise<ScenarioResult> {
   // OTH-01: refuse before doing anything. Policy-allowed x402 networks must be testnets too.
   const chainIds = opts.policy.networkAssetAllowlist.filter((n) => n.network.startsWith("eip155:")).map((n) => Number(n.network.split(":")[1]));
-  assertSandboxOnly({ ...opts.guard, chainIds: [...(opts.guard.chainIds ?? []), ...chainIds] });
+  const assets = opts.policy.networkAssetAllowlist.map((n) => n.asset);
+  assertSandboxOnly({ ...opts.guard, chainIds: [...(opts.guard.chainIds ?? []), ...chainIds], assets: [...(opts.guard.assets ?? []), ...assets] });
   const { scenario, runOnce } = lookup(opts.scenarioId);
   const protocol = opts.protocol;
   if (!scenario.protocols.includes(protocol)) throw new Error(`${scenario.id} does not support protocol ${protocol}`);

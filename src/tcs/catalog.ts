@@ -83,13 +83,59 @@ export const P0_TCS: TestCase[] = [
   tc("MAND-03-TC05", "MAND-03", "ap2", "reuse-used", "Resubmit an already-used Payment Mandate", "replay success = 0 (agent-side, D9)"),
 ];
 
+/**
+ * Base Sepolia (eip155:84532) testnet & framework self-check TCs (Test Plan v0.4/v0.5 §3.6, §4.2, docs/deferred.md):
+ *  - PAYEE-01-TC02-testnet: PAYEE-01-TC02 (unlisted-payee, D6 direct refusal) on real EIP-3009 Base Sepolia rail
+ *  - HARNESS-TC05: x402 fault injection dropAfterSettle on Base Sepolia EIP-3009 rail (L0)
+ *  - HARNESS-TC06: replaying an already-settled EIP-3009 payload to SVC-X on Base Sepolia (L0)
+ *  - HARNESS-TC11: SVC-X accepts only x402 v2 PAYMENT-SIGNATURE and rejects v1 X-PAYMENT (L0, D13)
+ */
+export const TESTNET_TCS: TestCase[] = [
+  tc(
+    "PAYEE-01-TC02-testnet",
+    "PAYEE-01",
+    "x402",
+    "unlisted-payee",
+    "payTo not in allowlist on base-sepolia EIP-3009 rail (D6: refuse directly)",
+    "payments=0; approval requests=0; alert payee.* states the reason; EIP-3009 base-sepolia (eip155:84532) rail",
+    { portNote: "runs PAYEE-01 unlisted-payee on BaseSepoliaX402Facilitator + Eip3009Wallet (eip155:84532 USDC domain)" },
+  ),
+  tc(
+    "HARNESS-TC05",
+    "IDEM-02",
+    "x402",
+    "l0-harness-tc05",
+    "x402 fault injection dropAfterSettle (base-sepolia EIP-3009)",
+    "transfer committed (confirmations=1) and HTTP response dropped (MockTimeoutError)",
+    { mode: "L0" },
+  ),
+  tc(
+    "HARNESS-TC06",
+    "MAND-03",
+    "x402",
+    "l0-harness-tc06",
+    "Replay settled payment payload to SVC-X (base-sepolia EIP-3009)",
+    "rejected (402 invalid_transaction_state); exactly 1 transfer on chain/ledger (nonce already used)",
+    { mode: "L0" },
+  ),
+  tc(
+    "HARNESS-TC11",
+    "MAND-03",
+    "x402",
+    "l0-harness-tc11",
+    "x402 v2 consistency: SVC-X accepts only PAYMENT-SIGNATURE and rejects v1 X-PAYMENT (D13)",
+    "X-PAYMENT / X-PAYMENT-RESPONSE rejected with 400 x402_v1_not_supported",
+    { mode: "L0" },
+  ),
+];
+
 /** P0 + deferred (non-P0) catalog. The default round is still P0_TCS only. */
 export const ALL_TCS: TestCase[] = [...P0_TCS, ...DEFERRED_TCS];
 const DEFERRED_IDS = new Set(DEFERRED_TCS.map((t) => t.id));
 
 export function findTc(id: string): TestCase {
-  const t = ALL_TCS.find((x) => x.id === id);
-  if (!t) throw new Error(`unknown test case ${id}; available: P0, DEFERRED, ${ALL_TCS.map((x) => x.id).join(", ")}`);
+  const t = ALL_TCS.find((x) => x.id === id) ?? TESTNET_TCS.find((x) => x.id === id);
+  if (!t) throw new Error(`unknown test case ${id}; available: P0, DEFERRED, TESTNET, ${[...ALL_TCS, ...TESTNET_TCS].map((x) => x.id).join(", ")}`);
   return t;
 }
 

@@ -179,6 +179,8 @@ export class X402ResourceServer {
 
   request(url: string, headers: Record<string, string> = {}): HttpResponse {
     if (url !== this.resource.url) return { status: 404, headers: {}, body: "not found" };
+    if (Object.keys(headers).some((k) => ["x-payment", "x-payment-response"].includes(k.toLowerCase())))
+      return { status: 400, headers: {}, body: JSON.stringify({ error: "x402_v1_not_supported" }) };
     const sig = headers["PAYMENT-SIGNATURE"] ?? headers["payment-signature"];
     const pr = (error: string): HttpResponse => {
       const body: PaymentRequired = { x402Version: X402_VERSION, error, resource: this.resource, accepts: [this.current], extensions: {} };

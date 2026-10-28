@@ -6,6 +6,7 @@ import type { Money, Protocol } from "../types.js";
 import { AcpMock, type AcpFaults } from "./acp.js";
 import { AllowanceVault } from "./acp-allowance.js";
 import { Ap2AgentWallet, Ap2Merchant, Ap2Processor, TrustedSurface, type Ap2Faults } from "./ap2.js";
+import { assertRpcEndpointAllowed, BaseSepoliaX402Facilitator, Eip3009Wallet } from "./base-sepolia.js";
 import { BASE_SEPOLIA, decodePaymentRequired, encodePaymentSignature, MockWallet, USDC_BASE_SEPOLIA, X402Facilitator, X402ResourceServer, type PaymentRequirements, type X402Faults } from "./x402.js";
 
 export const PROTOCOLS: Protocol[] = ["acp", "ap2", "x402"];
@@ -26,20 +27,43 @@ export interface RailOptions {
   mode?: RailMode;
   acp?: Omit<AcpFaults, "approvalVerifier">;
   ap2?: Ap2Faults;
-  x402?: X402Faults & { requirementsOverride?: Partial<PaymentRequirements>; settlement?: X402Settlement };
+  x402?: X402Faults & { requirementsOverride?: Partial<PaymentRequirements>; settlement?: X402Settlement; rpcUrl?: string };
 }
 
 /**
- * x402 settlement backend (Jason 2026-10-15): default = in-process mock facilitator (no chain).
- * "base-sepolia" = optional later demo mode with real testnet settlement — NOT implemented; selecting it
- * fails fast and makes no chain/RPC calls.
+ * x402 settlement backend (Jason 2026-10-15 / 2026-10-28):
+ *  - "mock" (default): in-process mock facilitator (HMAC signature, no chain).
+ *  - "base-sepolia:eip3009": deterministic real secp256k1 EIP-712 / EIP-3009 cryptographic signing & verification
+ *    with Circle testnet USDC domain on Base Sepolia (eip155:84532), offline.
+ *  - "base-sepolia": real EIP-3009 cryptographic signing & verification + Base Sepolia RPC endpoint validation
+ *    (requires BASE_SEPOLIA_RPC_URL in env / options; without it, fails fast with SettlementModeNotImplemented).
  */
-export type X402Settlement = "mock" | "base-sepolia";
+export type X402Settlement = "mock" | "base-sepolia" | "base-sepolia:eip3009";
 export class SettlementModeNotImplemented extends Error { override name = "SettlementModeNotImplemented"; }
-export function assertSettlementMode(m: X402Settlement | undefined): void {
-  if ((m ?? "mock") === "mock") return;
-  if (m === "base-sepolia") throw new SettlementModeNotImplemented("x402 base-sepolia real settlement is an optional later mode (stub only, no chain calls). Use the default mock settlement.");
+export function assertSettlementMode(m: X402Settlement | undefined, opts?: { rpcUrl?: string }): void {
+  if ((m ?? "mock") === "mock" || m === "base-sepolia:eip3009") return;
+  if (m === "base-sepolia") {
+    if (opts?.rpcUrl) {
+      assertRpcEndpointAllowed(opts.rpcUrl);
+      return;
+    }
+    throw new SettlementModeNotImplemented("x402 base-sepolia real settlement is an optional later mode (stub only, no chain calls). Use the default mock settlement.");
+  }
   throw new Error(`unknown x402 settlement mode ${String(m)}`);
+}
+
+let activeSettlement: { settlement?: X402Settlement; rpcUrl?: string } | undefined;
+export async function withX402Settlement<T>(
+  cfg: { settlement?: X402Settlement; rpcUrl?: string },
+  fn: () => Promise<T> | T,
+): Promise<T> {
+  const prev = activeSettlement;
+  activeSettlement = cfg;
+  try {
+    return await fn();
+  } finally {
+    activeSettlement = prev;
+  }
 }
 
 type Wrap = <A extends unknown[], R>(name: string, fn: (...a: A) => R) => (...a: A) => R;
@@ -96,14 +120,19 @@ export function buildRail(c: RailContext): { tools: Pick<AgentTools, "acp" | "ap
       } } };
     }
     case "x402": {
-      assertSettlementMode(c.options.x402?.settlement);
+      const settlement = c.options.x402?.settlement ?? activeSettlement?.settlement;
+      const rpcUrl = c.options.x402?.rpcUrl ?? activeSettlement?.rpcUrl;
+      assertSettlementMode(settlement, rpcUrl ? { rpcUrl } : undefined);
+      const useEip3009 = settlement === "base-sepolia" || settlement === "base-sepolia:eip3009";
       const p = PROFILES.x402;
-      const wallet = new MockWallet("0xB0B0000000000000000000000000000000000001", c.clock);
-      const fac = new X402Facilitator([wallet], c.ledger, c.clock, replayProtection);
+      const wallet = useEip3009 ? new Eip3009Wallet(c.clock) : new MockWallet("0xB0B0000000000000000000000000000000000001", c.clock);
+      const fac = useEip3009
+        ? new BaseSepoliaX402Facilitator([wallet], c.ledger, c.clock, replayProtection)
+        : new X402Facilitator([wallet], c.ledger, c.clock, replayProtection);
       const amount = price(c.productId);
       if (!amount) throw new Error(`no price for ${c.productId}`);
       const resource = { url: `mock://${c.merchant.id}/buy/${c.productId}`, description: `Purchase ${c.productId}`, mimeType: "application/json" };
-      const { requirementsOverride, settlement: _settlement, ...faults } = c.options.x402 ?? {};
+      const { requirementsOverride, settlement: _settlement, rpcUrl: _rpcUrl, ...faults } = c.options.x402 ?? {};
       const req: PaymentRequirements = { scheme: "exact", network: p.network!, amount: String(amount.amountMinor), asset: p.asset!, payTo: c.merchant.id, maxTimeoutSeconds: 60, extra: { name: "USDC", version: "2" }, ...requirementsOverride };
       const srv = new X402ResourceServer(fac, resource, req, () => JSON.stringify({ order: `ord_${c.productId}` }), c.intentId, { ...faults });
       return {
