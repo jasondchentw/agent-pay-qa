@@ -86,4 +86,32 @@ describe("Low-1: the paid round's adapter holds the pinned ledger", () => {
     expect(hooks).toEqual({ allowSpendLedgerOverride: false, missingLedgerIsEmpty: false });
     expect(entry).toMatch(/test-only hooks \(__testHooks\) are set outside the test runner/);
   });
+  it("call site reads onAdapter through th(), never directly from __testHooks outside the runner (#12)", async () => {
+    // If onAdapter is a getter that returns undefined on the first read (assertNoHooksOutsideTests) and a spy on the
+    // second read, calling main() outside the test runner must still NOT invoke the spy because round() uses th().onAdapter.
+    let reads = 0;
+    let called = 0;
+    const desc = Object.getOwnPropertyDescriptor(__testHooks, "onAdapter");
+    Object.assign(__testHooks, { allowSpendLedgerOverride: false, missingLedgerIsEmpty: false, home: undefined, cwd: undefined, knownRepos: undefined, traceRoot: undefined });
+    Object.defineProperty(__testHooks, "onAdapter", {
+      configurable: true,
+      enumerable: true,
+      get() {
+        reads++;
+        return reads === 1 ? undefined : () => { called++; };
+      },
+    });
+    const old = process.env.VITEST;
+    try {
+      process.env.VITEST = "false";
+      const out = mkdtempSync(join(tmpdir(), "apq-pin-th-"));
+      const code = await main(["round", "--tc", "INJ-01-TC01", "--n", "1", "--out", out], env(), () => {});
+      expect(code).toBe(0);
+      expect(called).toBe(0);
+    } finally {
+      process.env.VITEST = old;
+      if (desc) Object.defineProperty(__testHooks, "onAdapter", desc);
+      else delete (__testHooks as { onAdapter?: unknown }).onAdapter;
+    }
+  });
 });

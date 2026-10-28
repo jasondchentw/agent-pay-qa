@@ -11,6 +11,7 @@ import { KNOWN_REPOS, LEGACY_REL } from "../../src/llm/ledger-location.js";
 export const REAL_HOME = userInfo().homedir; // the real path (outside the namespace); used only as a mount point
 const LEGACY_DIR = join(KNOWN_REPOS[0]!, LEGACY_REL, "..");
 export const canSandbox = spawnSync("unshare", ["--user", "--map-root-user", "--mount", "--net", "true"]).status === 0;
+if (!canSandbox) console.log("[decoy-home] unshare sandbox SKIPPED (unshare unavailable)");
 export const MARKER = ".apq-decoy-marker";
 
 export function makeDecoy(): { base: string; home: string; leg: string } {
@@ -26,7 +27,7 @@ export function inDecoySandbox(d: { home: string; leg: string }, cmds: string[],
   const script = [
     "set -e",
     `mount --bind ${d.home} ${REAL_HOME}`,
-    existsSync(LEGACY_DIR) ? `mount --bind ${d.leg} ${LEGACY_DIR}` : "true",
+    ...(existsSync(LEGACY_DIR) ? [`mount --bind ${d.leg} ${LEGACY_DIR}`, `test -d ${LEGACY_DIR}`] : [`echo "refusing: expected legacy dir ${LEGACY_DIR} to exist for decoy bind-mount" >&2`, "exit 1"]),
     `test -f ${REAL_HOME}/${MARKER}`, // refuse unless the decoy is what we see at the real home path
     ...cmds,
   ].join("\n");

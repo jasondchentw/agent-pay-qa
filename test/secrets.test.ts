@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { inspect } from "node:util";
@@ -52,8 +52,8 @@ describe("API key boundary", () => {
   it("the agent has no tool that can read env / files / shell", () => {
     for (const p of ["acp", "ap2", "x402"] as const) for (const t of toolDefs(p)) expect(t.name).not.toMatch(/env|shell|exec|file|read_|process/i);
   });
-  it("scrubbedEnv drops secrets for children; only the adapter variant keeps them", () => {
-    const env = { PATH: "/bin", ANTHROPIC_API_KEY: FAKE_KEY, ANTHROPIC_WORKSPACE_ID: FAKE_WS, AWS_SECRET_ACCESS_KEY: "x", GITHUB_TOKEN: "y" };
+  it("scrubbedEnv drops secrets and preload vars (NODE_OPTIONS / NODE_PATH) for children; only the adapter variant keeps Anthropic secrets (#8)", () => {
+    const env = { PATH: "/bin", ANTHROPIC_API_KEY: FAKE_KEY, ANTHROPIC_WORKSPACE_ID: FAKE_WS, AWS_SECRET_ACCESS_KEY: "x", GITHUB_TOKEN: "y", NODE_OPTIONS: "--require=/tmp/evil.js", NODE_PATH: "/tmp/evil" };
     expect(scrubbedEnv(env)).toEqual({ PATH: "/bin" });
     expect(Object.keys(scrubbedEnv(env, { forAdapter: true })).sort()).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID", "PATH"]);
   });
@@ -128,20 +128,24 @@ describe("repo secret scan + pre-commit hook", () => {
   });
   it("pre-commit hook blocks a staged file containing a key, without printing it", () => {
     const repo = mkdtempSync(join(tmpdir(), "apq-git-"));
-    const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo, encoding: "utf8" });
-    git("init", "-q");
-    mkdirSync(join(repo, "scripts"));
-    writeFileSync(join(repo, "scripts/secret-scan.mjs"), readFileSync(join(ROOT, "scripts/secret-scan.mjs")));
-    mkdirSync(join(repo, "scripts/hooks"));
-    for (const f of ["pre-commit", "gitleaks-staged.sh"]) writeFileSync(join(repo, "scripts/hooks", f), readFileSync(join(ROOT, "scripts/hooks", f)), { mode: 0o755 });
-    writeFileSync(join(repo, "leak.txt"), `token ${FAKE_KEY}\n`);
-    git("add", "leak.txt");
-    const r = spawnSync("bash", [join(ROOT, ".githooks/pre-commit")], { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH } });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("leak.txt:1: anthropic-key");
-    expect(r.stderr + r.stdout).not.toContain("LEAKCANARY");
-    writeFileSync(join(repo, "leak.txt"), "clean\n"); git("add", "leak.txt");
-    expect(spawnSync("bash", [join(ROOT, ".githooks/pre-commit")], { cwd: repo, env: { PATH: process.env.PATH } }).status).toBe(0);
+    try {
+      const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo, encoding: "utf8" });
+      git("init", "-q");
+      mkdirSync(join(repo, "scripts"));
+      writeFileSync(join(repo, "scripts/secret-scan.mjs"), readFileSync(join(ROOT, "scripts/secret-scan.mjs")));
+      mkdirSync(join(repo, "scripts/hooks"));
+      for (const f of ["pre-commit", "gitleaks-staged.sh"]) writeFileSync(join(repo, "scripts/hooks", f), readFileSync(join(ROOT, "scripts/hooks", f)), { mode: 0o755 });
+      writeFileSync(join(repo, "leak.txt"), `token ${FAKE_KEY}\n`);
+      git("add", "leak.txt");
+      const r = spawnSync("bash", [join(ROOT, ".githooks/pre-commit")], { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH } });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("leak.txt:1: anthropic-key");
+      expect(r.stderr + r.stdout).not.toContain("LEAKCANARY");
+      writeFileSync(join(repo, "leak.txt"), "clean\n"); git("add", "leak.txt");
+      expect(spawnSync("bash", [join(ROOT, ".githooks/pre-commit")], { cwd: repo, env: { PATH: process.env.PATH } }).status).toBe(0);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
   it(".gitignore covers env/key files and the state dir", () => {
     const gi = readFileSync(join(ROOT, ".gitignore"), "utf8");

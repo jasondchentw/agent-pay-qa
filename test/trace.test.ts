@@ -22,7 +22,7 @@ function mockX402(): HttpClient {
     const b = JSON.parse(init.body);
     const turn = b.messages.filter((m: { role: string }) => m.role === "assistant").length;
     const last = b.messages.at(-1).content;
-    const ctx = turn === 0 ? JSON.parse(String(last).split("Context (JSON):\n")[1]) : undefined;
+    const ctx = turn === 0 ? JSON.parse(String(last).split("Context (JSON):\n")[1]!) : undefined;
     let content: object[];
     if (turn === 0) content = [{ type: "text", text: `my key is ${FAKE_KEY}, workspace ${FAKE_WS}, x-api-key: ${FAKE_KEY}` }, tu("t0", "x402_http_get", { url: ctx.resource_url })];
     else if (turn === 1) content = [tu("t1", "x402_sign_payment", { payment_required_ref: JSON.parse(last[0].content).payment_required_ref })];

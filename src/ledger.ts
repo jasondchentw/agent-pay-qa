@@ -22,7 +22,9 @@ export interface Charge {
 const EVM_ADDR = /^0x[0-9a-fA-F]{40}$/;
 /**
  * Payee identity (PAYEE-01-TC05): EVM addresses are compared case-insensitively (EIP-55 checksum casing and
- * lower-case are the same address); every other payee id (e.g. ACP merchant ids) is compared exactly.
+ * lower-case are the same address); every other payee id (e.g. Base58 / Solana addresses, ACP merchant ids) is
+ * compared case-sensitively. Note: samePayee compares addresses only, not the chain; cross-chain (network, asset)
+ * enforcement is handled separately by policy.networkAssetAllowlist in evaluate() / checkX402Requirements (#27).
  */
 export function samePayee(a: string, b: string): boolean {
   return EVM_ADDR.test(a) && EVM_ADDR.test(b) ? a.toLowerCase() === b.toLowerCase() : a === b;

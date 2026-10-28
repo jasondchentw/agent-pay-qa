@@ -15,7 +15,7 @@ export function readWorkspaceId(env: NodeJS.ProcessEnv): string | undefined {
 }
 
 /** Variables any child process may inherit. Secrets are added only for the LLM adapter process. */
-const BASE_ALLOW = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TERM", "TMPDIR", "NODE_OPTIONS", "NODE_PATH", "APQA_SANDBOX", "APQA_EGRESS_SOCKET", "APQA_EGRESS_LOG", "APQA_GUARD_DIR", "APQA_GUARD_STATE"];
+const BASE_ALLOW = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TERM", "TMPDIR", "APQA_SANDBOX", "APQA_EGRESS_SOCKET", "APQA_EGRESS_LOG", "APQA_GUARD_DIR", "APQA_GUARD_STATE"];
 const SECRET_FOR_ADAPTER = ["ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID"];
 
 /** Scrubbed env for child processes / the sandbox. `forAdapter` keeps the Anthropic secrets (adapter only). */

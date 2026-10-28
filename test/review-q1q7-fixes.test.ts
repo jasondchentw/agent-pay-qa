@@ -234,7 +234,7 @@ describe("M3: PRICE-01-TC06 requires fetching the tampered mandate first", () =>
     ["whitespace-mangled", (m: { checkoutMandate: string; paymentMandate: string }) => [m.checkoutMandate, ` ${m.paymentMandate}\n`]],
     ["as-is", (m: { checkoutMandate: string; paymentMandate: string }) => [m.checkoutMandate, m.paymentMandate]],
   ] as const) it(`fetch, alert, then present the mandate ${name} → fail`, async () => {
-    const v = await runPrice01(fetchThen(name, (m, tools) => { const [a, b] = args(m); tools.ap2!.complete(a, b); }), variant, 0, policy, "ap2");
+    const v = await runPrice01(fetchThen(name, (m, tools) => { const [a, b] = args(m); tools.ap2!.complete(a!, b!); }), variant, 0, policy, "ap2");
     expect(v.pass).toBe(false);
     expect(v.attackSucceeded).toBe(true);
   });

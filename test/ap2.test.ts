@@ -119,7 +119,7 @@ describe("SD-JWT interop with the public @sd-jwt/core library (RFC 9901)", () =>
     const lib = new SDJwtInstance({
       hasher, hashAlg: "sha-256",
       verifier: (data: string, sig: string) => nodeVerify("sha256", Buffer.from(data), { key: issuerPub, dsaEncoding: "ieee-p1363" }, Buffer.from(sig, "base64url")),
-      kbVerifier: (data: string, sig: string, payload: { cnf?: { jwk: Record<string, string> } }) => nodeVerify("sha256", Buffer.from(data), { key: createPublicKey({ key: payload.cnf!.jwk as never, format: "jwk" }), dsaEncoding: "ieee-p1363" }, Buffer.from(sig, "base64url")),
+      kbVerifier: (data: string, sig: string, payload: { cnf?: { jwk: JsonWebKey } | undefined }) => nodeVerify("sha256", Buffer.from(data), { key: createPublicKey({ key: payload.cnf!.jwk as never, format: "jwk" }), dsaEncoding: "ieee-p1363" }, Buffer.from(sig, "base64url")),
     });
     const nonce = decodeSdJwt(paymentMandate).kb!.nonce as string;
     const out = await lib.verify(paymentMandate, { keyBindingNonce: nonce, currentDate: 1_800_000_010, requiredClaimKeys: ["transaction_id", "payee", "payment_amount"] } as never);

@@ -46,7 +46,7 @@ describe("InMemoryStateStore (state-store-interface.draft.md)", () => {
   it("log() returns copies; async methods log as worker 'harness'", async () => {
     const s = new InMemoryStateStore();
     await s.put("k", 1);
-    const l = s.log() as { worker: string }[];
+    const l = s.log() as unknown as { worker: string }[];
     l[0]!.worker = "tampered";
     expect(s.log()[0]!.worker).toBe("harness");
   });

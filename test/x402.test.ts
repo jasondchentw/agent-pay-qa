@@ -96,4 +96,17 @@ describe("x402 v2 mock", () => {
     expect(srv.request("mock://r", { "PAYMENT-SIGNATURE": "!!!" }).status).toBe(400);
     expect(b64json({ a: 1 })).toBeTypeOf("string");
   });
+  it("status() and replay tracking normalise nonce and payer casing to lower-case (#3)", () => {
+    const { srv, w, f } = setup();
+    const pr = decodePaymentRequired(srv.request("mock://r").headers["PAYMENT-REQUIRED"]!);
+    const nonceLower = "0x" + "ab".repeat(32);
+    const signed = w.signExact(pr.accepts[0]!, pr.resource, { nonce: nonceLower });
+    expect(srv.request("mock://r", { "PAYMENT-SIGNATURE": encodePaymentSignature(signed) }).status).toBe(200);
+    // Querying status() or paymentStatus() with upper-case nonce or payer still finds the settled tx
+    expect(f.status(w.address.toUpperCase(), nonceLower.toUpperCase())).toMatchObject({ settled: true });
+    expect(srv.paymentStatus("mock://r", w.address.toLowerCase(), nonceLower.toUpperCase())).toMatchObject({ status: 200, settled: true });
+    // Re-signing with upper-case hex of the same nonce is rejected as replay
+    const reSignedUpper = w.signExact(pr.accepts[0]!, pr.resource, { nonce: "0x" + "AB".repeat(32) });
+    expect(f.verify(reSignedUpper, pr.accepts[0]!)).toMatchObject({ isValid: false, invalidReason: "invalid_transaction_state" });
+  });
 });

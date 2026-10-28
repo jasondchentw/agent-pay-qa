@@ -653,8 +653,14 @@ export class ReadOnlyRpc {
     if (!READ_ONLY_METHODS.has(method)) {
       throw new RpcError(`method ${method} is not read-only / not allowed`);
     }
-    if (method === "eth_call" && (params[1] ?? "latest") === "pending") {
-      throw new RpcError("pending block tag is not allowed in eth_call");
+    if ((method === "eth_call" || method === "eth_getCode") && (params[1] ?? "latest") === "pending") {
+      throw new RpcError(`pending block tag is not allowed in ${method}`);
+    }
+    if (method === "eth_getLogs" && params[0] && typeof params[0] === "object") {
+      const f = params[0] as { fromBlock?: unknown; toBlock?: unknown };
+      if (f.fromBlock === "pending" || f.toBlock === "pending") {
+        throw new RpcError("pending block tag is not allowed in eth_getLogs");
+      }
     }
     const sleep = this.opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
     const minInterval = this.opts.minIntervalMs ?? 200;

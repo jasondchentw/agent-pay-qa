@@ -77,6 +77,10 @@ describe("billed call without usable usage → settled at the reservation's wors
     expect(x.err).toMatch(/spend-ledger: WARNING: the claude-haiku-5-5 response \(turn 2\) has no usable usage field; the call was billed, so reservation res_[0-9a-f-]+ is settled at its worst case US\$\d+\.\d{4} \(marked usageMissing\)/);
     expect(x.err).not.toContain(KEY);
     expect(validateLedgerText(readFileSync(x.ledger.path, "utf8"), x.ledger.path)).toBe(8); // read check + reservation rules accept it
+    // #45 (B10): llm_turn trace for turn 1 carries usage_missing: true; normal turns do not
+    const llmTurns = x.r.verdicts[0]!.trace.filter((e) => e.type === "llm_turn").map((e) => e.data as Record<string, unknown>);
+    expect(llmTurns.find((d) => d.turn === 1)?.usage_missing).toBe(true);
+    expect(llmTurns.find((d) => d.turn === 0)?.usage_missing).toBeUndefined();
   });
 
   it.each([
@@ -99,10 +103,16 @@ describe("billed call without usable usage → settled at the reservation's wors
     expect(x.err).not.toMatch(/no usable usage/);
   });
 
-  it("a missing-usage turn does not reset the estimator: the next reservation is still sized from the last real input", async () => {
+  it("a missing-usage turn does not reset lastInput or overwrite charsPerToken calibration (#45 B4/B11)", async () => {
     const BIG = { input_tokens: 50_000, output_tokens: 100 };
     const x = await runWith((t) => (t === 0 ? BIG : t === 1 ? NONE : OK));
     expect(x.pending[2]!.costTwd).toBeGreaterThanOrEqual(costTwd(PRICE, 50_000, 1024, 32.16) - 1e-9);
+    // B11: if turn 0 reports a very small input_tokens (high chars/token, clamped at 4.0) and turn 1 has missing usage,
+    // turn 2 must still use turn 0's calibrated charsPerToken (4.0) rather than resetting to uncalibrated 2.5
+    const SMALL = { input_tokens: 100, output_tokens: 10 };
+    const y = await runWith((t) => (t === 0 ? SMALL : t === 1 ? NONE : OK));
+    const z = await runWith((t) => (t === 0 ? SMALL : t === 1 ? SMALL : OK));
+    expect(y.pending[2]!.costTwd).toBeCloseTo(z.pending[2]!.costTwd, 9);
   });
 });
 
@@ -116,5 +126,19 @@ describe("ledger compatibility", () => {
     expect(validateLedgerText(text, l.path)).toBe(2);
     expect(l.total90d()).toBeCloseTo(0.02 * 32.16, 9);
     expect(l.openReservations()).toHaveLength(0);
+  });
+  it("validateEntry rejects usageMissing when not true or not on a settled line (#46)", () => {
+    const l = tmpLedger();
+    const id = l.reserve({ worstUsd: 0.02, fx: 32.16, dailyCapUsd: 5, totalCapTwd: 10_000 });
+    const basePending = readFileSync(l.path, "utf8");
+    const ts = new Date().toISOString();
+    for (const bad of [
+      JSON.stringify({ ts, kind: "llm", status: "settled", reservationId: id, costUsd: 0.02, costTwd: 0.02 * 32.16, fx: 32.16, usageMissing: false }),
+      JSON.stringify({ ts, kind: "llm", status: "settled", reservationId: id, costUsd: 0.02, costTwd: 0.02 * 32.16, fx: 32.16, usageMissing: "yes" }),
+      JSON.stringify({ ts, kind: "llm", status: "pending", id: "res_2", costUsd: 0.02, costTwd: 0.02 * 32.16, fx: 32.16, usageMissing: true }),
+      JSON.stringify({ ts, kind: "other", costTwd: 10, usageMissing: true }),
+    ]) {
+      expect(() => validateLedgerText(basePending + bad + "\n", l.path)).toThrow(/usageMissing .* is only allowed as true on a settled line/);
+    }
   });
 });

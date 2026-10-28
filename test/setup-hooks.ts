@@ -6,9 +6,10 @@
 // systemHome() itself (so direct callers, init-ledger and legacy checks are isolated too, not only the CLI hooks); both
 // mechanisms are honoured only inside the test runner (src/test-context.ts). test/global-ledger-guard.ts checks the real
 // ledger is byte-for-byte unchanged after the whole run.
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { afterAll } from "vitest";
 import { __testHooks } from "../src/cli.js";
 import { __setTestLedgerHome } from "../src/llm/ledger-location.js";
 const sandbox = mkdtempSync(join(tmpdir(), "apq-hooks-"));
@@ -21,3 +22,7 @@ __testHooks.home = join(sandbox, "home");
 __testHooks.cwd = join(sandbox, "cwd");
 __testHooks.knownRepos = [];
 __testHooks.traceRoot = join(sandbox, "traces");
+
+afterAll(() => {
+  try { rmSync(sandbox, { recursive: true, force: true }); } catch { /* best effort */ }
+});

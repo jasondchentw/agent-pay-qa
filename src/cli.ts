@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, writeFileSync as rawWriteFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync as rawWriteFileSync } from "node:fs";
 import { redact, redactError, registerSecretsFromEnv } from "./secrets/redact.js";
 import { DEFAULT_DAILY_CAP_USD } from "./llm/daily-cap.js";
 /** every report/artifact goes through the redaction layer */
@@ -92,7 +92,7 @@ const num = (v: string | undefined, d: number) => (v === undefined ? d : Number(
 export const APPROVED_CAPS = { "max-round-usd": DEFAULT_ROUND_CAP_USD, "max-daily-usd": DEFAULT_DAILY_CAP_USD, "max-total-twd": DEFAULT_TOTAL_CAP_TWD } as const;
 const DECIMAL_FLAGS = ["fx", "max-run-twd"] as const;
 const INTEGER_FLAGS = ["n", "runs", "max-turns", "max-tokens"] as const;
-const DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d{1,6})?$/;
 const INTEGER = /^[1-9]\d*$/;
 export function validateNumericFlags(a: Record<string, string>): void {
   const bad = (flag: string, raw: string, why: string) => new Error(`refusing: --${flag} ${JSON.stringify(raw)} ${why}`);
@@ -126,8 +126,8 @@ export function validateNumericFlags(a: Record<string, string>): void {
  * (create it with init-ledger) and must not be shadowed by un-imported legacy spend (R4).
  */
 type TestHooks = { allowSpendLedgerOverride: boolean; missingLedgerIsEmpty: boolean; home?: string; cwd?: string; knownRepos?: string[]; traceRoot?: string;
-  /** observe-only (Shelton Low-1, 2026-10-19): called with the adapter a real round built, so tests can check it holds the pinned ledger */
-  onAdapter?: (adapter: AgentAdapter) => void };
+  /** observe-only (Shelton Low-1 / Info-1, 2026-10-19): called with the live adapter a real round built, so tests can check it holds the pinned ledger; callers MUST NOT mutate the adapter */
+  onAdapter?: (adapter: Readonly<AgentAdapter>) => void };
 export const __testHooks: TestHooks = { allowSpendLedgerOverride: false, missingLedgerIsEmpty: false };
 const NO_HOOKS: TestHooks = Object.freeze({ allowSpendLedgerOverride: false, missingLedgerIsEmpty: false });
 const hooksSet = () => __testHooks.allowSpendLedgerOverride || __testHooks.missingLedgerIsEmpty || (["home", "cwd", "knownRepos", "traceRoot", "onAdapter"] as const).some((k) => __testHooks[k] !== undefined);
@@ -294,7 +294,8 @@ export async function main(argv: string[], env = process.env, rawPrint: (s: stri
     if (cmd === "round") return await round(a, env, ledger, cap, roundCap, n, print);
     if (cmd === "estimate") {
       if (!a.model) throw new Error("estimate needs --model");
-      for (const m of a.model.split(",")) print(estimateMarkdown(est(m), ledger().total90d(), cap) + "\n");
+      const explicitMissing = a["spend-ledger"] !== undefined && !existsSync(a["spend-ledger"]) ? `\nNote: --spend-ledger ${a["spend-ledger"]} does not exist (counted as NT$0.00).\n` : "";
+      for (const m of a.model.split(",")) print(estimateMarkdown(est(m), ledger().total90d(), cap) + explicitMissing + "\n");
       return 0;
     }
     const adapterSpec = a.adapter ?? "scripted";

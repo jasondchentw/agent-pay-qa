@@ -1,4 +1,7 @@
+import { execFileSync } from "node:child_process";
 import net from "node:net";
+import tls from "node:tls";
+import { vi } from "vitest";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,6 +85,48 @@ describe("egress proxy upstream stalls (MAND-03-TC01 #43)", () => {
       await wait(100);
       const n = await new Promise<number>((r) => up.getConnections((_e, c) => r(c)));
       expect(n).toBe(0);
+    } finally { srv.close(); up.close(); }
+  });
+  it("mid-body stall after 200 headers triggers ETIMEDOUT read timeout; normal 200 response clears the read timer ([10/24 L-1])", async () => {
+    const d = tmp();
+    const keyPath = join(d, "key.pem"), certPath = join(d, "cert.pem");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=api.anthropic.com", "-addext", "subjectAltName=DNS:api.anthropic.com"], { stdio: "ignore" });
+    const key = readFileSync(keyPath), cert = readFileSync(certPath);
+    let mode: "stall-body" | "ok" = "stall-body";
+    const up = tls.createServer({ key, cert }, (s) => {
+      s.once("data", () => {
+        if (mode === "stall-body") {
+          // Send 200 headers claiming 100 bytes, but only send 5 bytes and stall
+          s.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"a\":");
+        } else {
+          const body = "{\"ok\":true}";
+          s.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`);
+        }
+      });
+      s.on("error", () => {});
+    });
+    await new Promise<void>((r) => up.listen(0, "127.0.0.1", () => r()));
+    const port = (up.address() as net.AddressInfo).port;
+    const sock = join(d, "p.sock");
+    const srv = await createEgressProxy({ socketPath: sock, allowedHosts: ["api.anthropic.com"], connectUpstream: () => net.connect(port, "127.0.0.1") });
+    try {
+      const http = proxiedHttpClient(sock, { ca: cert, timeoutMs: 2000, readTimeoutMs: 120 });
+      // (1) mid-body stall -> ETIMEDOUT
+      const err = await http("https://api.anthropic.com/v1/messages", { method: "POST", headers: {}, body: "{}" }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as NodeJS.ErrnoException).code).toBe("ETIMEDOUT");
+      expect(isRetryableConnectError(err)).toBe(false);
+      // (2) normal 200 completion -> clearTimeout called and response resolves cleanly
+      mode = "ok";
+      const clearSpy = vi.spyOn(globalThis, "clearTimeout");
+      try {
+        const res = await http("https://api.anthropic.com/v1/messages", { method: "POST", headers: {}, body: "{}" });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ ok: true });
+        expect(clearSpy).toHaveBeenCalled();
+      } finally {
+        clearSpy.mockRestore();
+      }
     } finally { srv.close(); up.close(); }
   });
 });

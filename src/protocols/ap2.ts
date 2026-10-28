@@ -173,7 +173,8 @@ export class Ap2Processor {
     if (now > co.exp) return err("invalid_mandate", ref);
     // M1: iat must be an integer (verifySdJwt already enforces it; checked again so freshness can never be skipped)
     if ([cmv.kb, pmv.kb].some((k) => !k || !Number.isInteger(k.iat))) return err("invalid_credential", ref, "key-binding iat missing");
-    if ([cmv.kb!, pmv.kb!].some((k) => k.iat > now + 60 || now - k.iat > KB_MAX_AGE_SECONDS)) return err("invalid_mandate", ref, "key-binding presentation too old");
+    if ([cmv.kb!, pmv.kb!].some((k) => k.iat > now + 60)) return err("invalid_mandate", ref, "key-binding presentation not yet valid (iat in the future)");
+    if ([cmv.kb!, pmv.kb!].some((k) => now - k.iat > KB_MAX_AGE_SECONDS)) return err("invalid_mandate", ref, "key-binding presentation too old");
     const nonces = [cmv.kb!.nonce, pmv.kb!.nonce];
     // L4: each presentation's nonce must be a challenge this verifier issued for that audience; cm and pm need distinct ones.
     // A nonce already consumed by a successful payment falls through to the replay check below (clearer error).

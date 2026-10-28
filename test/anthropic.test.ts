@@ -144,10 +144,11 @@ describe("spend ledger + estimate + dry-run", () => {
     expect(code).toBe(0);
     expect(out).toContain("Cost estimate: claude-haiku-5-5");
   });
-  it("estimate command + unknown model error", async () => {
+  it("estimate command + unknown model error + note when explicit --spend-ledger does not exist (#11)", async () => {
     let out = "";
     expect(await main(["estimate", "--scenario", "all", "--runs", "20", "--model", "claude-haiku-5-5,claude-sonnet-5-5", "--spend-ledger", "/tmp/none.jsonl"], {}, (s) => { out += s; })).toBe(0);
     expect(out.match(/### Cost estimate/g)).toHaveLength(2);
+    expect(out).toContain("Note: --spend-ledger /tmp/none.jsonl does not exist (counted as NT$0.00).");
     expect(await main(["estimate", "--scenario", "all", "--runs", "20", "--model", "gpt-x"], {}, () => {})).toBe(2);
   });
   it("real run without key is refused before any API call (legacy run now stops at the firewall preflight first: exit 5)", async () => {

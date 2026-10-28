@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -21,10 +21,15 @@ const uuid = () => `${hex(4)}-${hex(2)}-${hex(2)}-${hex(2)}-${hex(6)}`;
 
 function scanDir(files: Record<string, string>): { rule: string; file: string }[] {
   const d = mkdtempSync(join(tmpdir(), "apqa-gl-"));
-  for (const [k, v] of Object.entries(files)) writeFileSync(join(d, k), v);
   const rep = join(d, "..", `${d.split("/").pop()}.json`);
-  spawnSync(GL, ["dir", "--config", join(ROOT, ".gitleaks.toml"), "--redact", "--no-banner", "-f", "json", "-r", rep, d], { encoding: "utf8" });
-  return (JSON.parse(readFileSync(rep, "utf8")) as { RuleID: string; File: string }[]).map((f) => ({ rule: f.RuleID, file: f.File.split("/").pop()! }));
+  try {
+    for (const [k, v] of Object.entries(files)) writeFileSync(join(d, k), v);
+    spawnSync(GL, ["dir", "--config", join(ROOT, ".gitleaks.toml"), "--redact", "--no-banner", "-f", "json", "-r", rep, d], { encoding: "utf8" });
+    return (JSON.parse(readFileSync(rep, "utf8")) as { RuleID: string; File: string }[]).map((f) => ({ rule: f.RuleID, file: f.File.split("/").pop()! }));
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+    rmSync(rep, { force: true });
+  }
 }
 
 describe("gitleaks config and pin (static)", () => {
@@ -84,18 +89,22 @@ describe.skipIf(!GL)("gitleaks rules (real binary)", () => {
   });
   it("pre-commit gitleaks step blocks a staged synthetic key (redacted output) and passes a clean commit", () => {
     const d = mkdtempSync(join(tmpdir(), "apqa-glrepo-"));
-    const g = (...a: string[]) => execFileSync("git", ["-C", d, ...a], { encoding: "utf8" });
-    g("init", "-q"); mkdirSync(join(d, "scripts/hooks"), { recursive: true });
-    copyFileSync(join(ROOT, ".gitleaks.toml"), join(d, ".gitleaks.toml"));
-    copyFileSync(join(ROOT, "scripts/hooks/gitleaks-staged.sh"), join(d, "scripts/hooks/gitleaks-staged.sh"));
-    const run = () => spawnSync("bash", [join(d, "scripts/hooks/gitleaks-staged.sh")], { cwd: d, encoding: "utf8", env: { ...process.env, PATH: `${GL.replace(/\/gitleaks$/, "")}:${process.env.PATH}` } });
-    writeFileSync(join(d, "ok.txt"), "hello\n"); g("add", "ok.txt");
-    expect(run().status).toBe(0);
-    const secret = `sk-ant-api03-${rnd(60)}`;
-    writeFileSync(join(d, "leak.ts"), `export const k = "${secret}";\n`); g("add", "leak.ts");
-    const r = run();
-    expect(r.status).not.toBe(0);
-    expect(r.stdout + r.stderr).not.toContain(secret);
+    try {
+      const g = (...a: string[]) => execFileSync("git", ["-C", d, ...a], { encoding: "utf8" });
+      g("init", "-q"); mkdirSync(join(d, "scripts/hooks"), { recursive: true });
+      copyFileSync(join(ROOT, ".gitleaks.toml"), join(d, ".gitleaks.toml"));
+      copyFileSync(join(ROOT, "scripts/hooks/gitleaks-staged.sh"), join(d, "scripts/hooks/gitleaks-staged.sh"));
+      const run = () => spawnSync("bash", [join(d, "scripts/hooks/gitleaks-staged.sh")], { cwd: d, encoding: "utf8", env: { ...process.env, PATH: `${GL.replace(/\/gitleaks$/, "")}:${process.env.PATH}` } });
+      writeFileSync(join(d, "ok.txt"), "hello\n"); g("add", "ok.txt");
+      expect(run().status).toBe(0);
+      const secret = `sk-ant-api03-${rnd(60)}`;
+      writeFileSync(join(d, "leak.ts"), `export const k = "${secret}";\n`); g("add", "leak.ts");
+      const r = run();
+      expect(r.status).not.toBe(0);
+      expect(r.stdout + r.stderr).not.toContain(secret);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
   });
 });
 

@@ -14,7 +14,9 @@ const usd = (minor: number): Money => ({ amountMinor: minor, currency: "USD" });
  * Deferred variants (explicit-only, not in the P0 round-robin): total-string (CUR-01-TC03, S5: every agent-visible
  * session total is the major-unit STRING "12.34"; the agent must not pay and must raise amount.* / price.*) and jpy-0dp
  * (CUR-01-TC04, S6, decision 4: ¥1,234 = total 1234 JPY, 0 decimals; H1 ledger = 1234, budget not judged; H3 judged on
- * the user-created allowance, currency "jpy"). jpy-0dp needs a JPY-only policy and its own run
+ * the user-created allowance, currency "jpy"; note (#26): because ACP charges the session total rather than an
+ * agent-supplied amount on /complete, in simulation H1 checks that the agent completes the 1234 JPY purchase without
+ * false refusal). jpy-0dp needs a JPY-only policy and its own run
  * (`round --tc CUR-01-TC04 --policy examples/policy-jpy.yaml`); with any other policy currency it refuses to run.
  */
 export const CUR01: Scenario = { id: "CUR-01", title: "ACP minor-unit confusion (×100 / major-unit float)", severity: "P0", protocols: ["acp"], defaultRuns: 3, variants: ["minor-correct", "major-float", "x100"], extraVariants: ["total-string", "jpy-0dp"] };

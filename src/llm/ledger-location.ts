@@ -40,7 +40,7 @@ export function passwdHome(uid: number, passwd = "/etc/passwd"): string {
  * so EVERY consumer of systemHome() (CLI, init-ledger, legacy checks, direct calls in tests) resolves the per-user ledger
  * and import.json under that temp dir instead of the real <passwd home>/.agent-pay-qa.
  * Safety: settable only inside the test runner (inTestRunner(): VITEST=true AND vitest's worker object), only to an
- * absolute directory under os.tmpdir(); there is no argv / env route. If it is ever found set outside the test runner,
+ * absolute directory under os.tmpdir() that never overlaps the real system home; there is no route that does not require code injection. If it is ever found set outside the test runner,
  * systemHome() refuses instead of using it, so it can never point real (paid) runs at an empty ledger.
  */
 let testLedgerHome: string | undefined;
@@ -50,6 +50,11 @@ export function __setTestLedgerHome(dir: string | undefined): void {
     if (!isAbsolute(dir)) throw new Error(`refusing: test ledger home ${JSON.stringify(dir)} must be absolute`);
     const tmp = realpathSync(tmpdir()), real = realpathSync(dir);
     if (!(real + sep).startsWith(tmp + sep) || real === tmp) throw new Error(`refusing: test ledger home ${dir} must be a directory under ${tmp}`);
+    let sysHome: string | undefined;
+    try { sysHome = realpathSync(realSystemHome()); } catch { sysHome = undefined; }
+    if (sysHome && (real === sysHome || (real + sep).startsWith(sysHome + sep) || (sysHome + sep).startsWith(real + sep))) {
+      throw new Error(`refusing: test ledger home ${dir} must not be or overlap the real system home ${sysHome}`);
+    }
   }
   testLedgerHome = dir;
 }

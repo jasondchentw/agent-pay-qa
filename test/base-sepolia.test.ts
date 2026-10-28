@@ -207,6 +207,9 @@ describe("Base Sepolia ReadOnlyRpc client & USDC on-chain view helpers", () => {
       await expect(rpc.call(m)).rejects.toThrow(RpcError);
     }
     await expect(rpc.call("eth_call", [{}, "pending"])).rejects.toThrow(RpcError);
+    await expect(rpc.call("eth_getCode", ["0x036CbD53842c5426634e7929541eC2318f3dCF7e", "pending"])).rejects.toThrow(RpcError);
+    await expect(rpc.call("eth_getLogs", [{ fromBlock: "pending" }])).rejects.toThrow(RpcError);
+    await expect(rpc.call("eth_getLogs", [{ toBlock: "pending" }])).rejects.toThrow(RpcError);
     expect(calls).toHaveLength(0);
   });
 

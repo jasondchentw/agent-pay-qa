@@ -7,7 +7,8 @@
 //     (2026-10-19): tests must never create, change or remove the real ones
 // A file that did not exist before must still not exist after (tests must never create one).
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GlobalSetupContext } from "vitest/node";
 import { importMetaPath, initMarkerPath, KNOWN_REPOS, LEGACY_REL, systemHome, userLedgerPath } from "../src/llm/ledger-location.js";
@@ -34,10 +35,20 @@ export function diffFingerprints(before: Fingerprint[], after: Fingerprint[]): s
 }
 
 export default function setup({ provide }: GlobalSetupContext) {
+  const tmpRoot = tmpdir();
+  const preTmp = new Set(readdirSync(tmpRoot).filter((f) => /^apqa?-/.test(f)));
   const paths = guardedPaths();
   const before = paths.map(fingerprint);
   provide("realLedgerFingerprints", before);
   return () => {
+    for (const f of readdirSync(tmpRoot)) {
+      if (/^apqa?-/.test(f) && !preTmp.has(f)) {
+        const p = join(tmpRoot, f);
+        try {
+          if (!lstatSync(p).isSymbolicLink()) rmSync(p, { recursive: true, force: true });
+        } catch { /* best effort */ }
+      }
+    }
     const problems = diffFingerprints(before, paths.map(fingerprint));
     if (problems.length) throw new Error(`REAL SPEND STATE CHANGED DURING THE TEST RUN (ledger isolation broken):\n  ${problems.join("\n  ")}`);
     process.stdout.write(`[ledger-guard] real spend state unchanged (${before.filter((f) => f.exists).length} files fingerprinted, ${before.filter((f) => !f.exists).length} absent and still absent)\n`);

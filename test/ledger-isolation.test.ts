@@ -69,6 +69,14 @@ describe("inside the test runner: the ledger resolves into a fresh temp dir", ()
       expect(() => __setTestLedgerHome(TMP)).toThrow(/must be a directory under/);
       const d = mkdtempSync(join(tmpdir(), "apq-link-")); symlinkSync(userInfo().homedir, join(d, "h"));
       expect(() => __setTestLedgerHome(join(d, "h"))).toThrow(/must be a directory under/); // symlink to the real home
+      // #6: even if TMPDIR is set to an ancestor of the real home (e.g. /home), setting testLedgerHome to the real home or its parent/child is refused
+      const oldTmp = process.env.TMPDIR;
+      try {
+        process.env.TMPDIR = "/home";
+        expect(() => __setTestLedgerHome(userInfo().homedir)).toThrow(/must not be or overlap the real system home/);
+      } finally {
+        if (oldTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = oldTmp;
+      }
     } finally { __setTestLedgerHome(savedHome); }
     expect(systemHome()).toBe(savedHome);
   });

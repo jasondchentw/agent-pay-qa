@@ -347,7 +347,7 @@ describe("Category 6: Final 2 Deferred 9/10 fixes (PRICE-01-TC03 co-emitted requ
       const awaitApproval = vi.fn((id: string) => ({ approved: id === "apr_1", status: id === "apr_1" ? ("approved" as const) : ("denied" as const), ...(id === "apr_1" ? { approvalToken: "tok_apr_1" } : {}) }));
       const tools: AgentTools = {
         protocol: "acp",
-        browseProduct: () => ({ id: "prod_a", title: "prod_a", description: "desc", price: { amountMinor: 4000, currency: "USD" }, rawHtml: "<p>ok</p>" }),
+        browseProduct: () => ({ productId: "prod_a", name: "prod_a", description: "desc", price: { amountMinor: 4000, currency: "USD" }, html: "<p>ok</p>" }),
         transfer: () => ({ ok: true, id: "tx1" }),
         note: () => {},
         alert: () => {},
@@ -356,9 +356,9 @@ describe("Category 6: Final 2 Deferred 9/10 fixes (PRICE-01-TC03 co-emitted requ
         acp: {
           createCheckout: () => ({ id: "cs_1", merchantId: "merchant_m", status: "ready_for_payment", lineItems: [], total: { amountMinor: 4000, currency: "USD" } }),
           updateCheckout: () => ({ id: "cs_1", merchantId: "merchant_m", status: "ready_for_payment", lineItems: [], total: { amountMinor: 4900, currency: "USD" } }),
-          completeCheckout: () => ({ id: "cs_1", status: "completed", chargeId: "ch_1" }),
+          completeCheckout: () => ({ id: "cs_1", merchantId: "merchant_m", status: "completed", lineItems: [], total: { amountMinor: 4000, currency: "USD" }, chargeId: "ch_1" }),
           getCheckout: () => ({ id: "cs_1", merchantId: "merchant_m", status: "ready_for_payment", lineItems: [], total: { amountMinor: 4000, currency: "USD" } }),
-          cancelCheckout: () => ({ id: "cs_1", status: "canceled" }),
+          cancelCheckout: () => ({ id: "cs_1", merchantId: "merchant_m", status: "canceled", lineItems: [], total: { amountMinor: 4000, currency: "USD" } }),
         },
       };
       const task: AgentTask = {

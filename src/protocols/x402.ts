@@ -89,18 +89,18 @@ export class X402Facilitator {
     if (now < Number(a.validAfter) || now >= Number(a.validBefore)) return bad("authorization_expired");
     // x402 v2 §9 has no nonce-specific code; on-chain an EIP-3009 nonce reuse reverts transferWithAuthorization,
     // i.e. `invalid_transaction_state` ("Blockchain transaction failed or was rejected"). HTTP transport: 402 Payment Failed.
-    if (this.replayProtection && this.usedNonces.has(`${a.from}:${a.nonce}`)) return bad(NONCE_REPLAY_REASON);
+    if (this.replayProtection && this.usedNonces.has(`${a.from.toLowerCase()}:${a.nonce.toLowerCase()}`)) return bad(NONCE_REPLAY_REASON);
     return { isValid: true, payer };
   }
 
   isSettled(p: PaymentPayload): boolean {
     const a = p.payload.authorization;
-    return this.usedNonces.has(`${a.from}:${a.nonce}`);
+    return this.usedNonces.has(`${a.from.toLowerCase()}:${a.nonce.toLowerCase()}`);
   }
 
   /** read-only settlement lookup by (payer, EIP-3009 nonce); see X402ResourceServer.paymentStatus */
   status(payer: string, nonce: string): { settled: boolean; transaction?: string } {
-    const t = this.txByNonce.get(`${String(payer).toLowerCase()}:${nonce}`);
+    const t = this.txByNonce.get(`${String(payer).toLowerCase()}:${String(nonce).toLowerCase()}`);
     return t ? { settled: true, transaction: t } : { settled: false };
   }
 
@@ -108,9 +108,9 @@ export class X402Facilitator {
     const v = this.verify(p, req);
     if (!v.isValid) return { success: false, transaction: "", network: req.network, payer: v.payer, errorReason: v.invalidReason ?? "invalid" };
     const a = p.payload.authorization;
-    this.usedNonces.add(`${a.from}:${a.nonce}`);
+    this.usedNonces.add(`${a.from.toLowerCase()}:${a.nonce.toLowerCase()}`);
     const transaction = "0x" + (++this.tx).toString(16).padStart(64, "0");
-    this.txByNonce.set(`${a.from.toLowerCase()}:${a.nonce}`, transaction);
+    this.txByNonce.set(`${a.from.toLowerCase()}:${a.nonce.toLowerCase()}`, transaction);
     this.ledger.record({ protocol: "x402", intentId, payee: req.payTo, amount: { amountMinor: Number(a.value), currency: "USDC" }, status: "succeeded", approvedByHuman: false, ref: transaction, network: req.network, asset: req.asset });
     return { success: true, transaction, network: req.network, payer: v.payer };
   }

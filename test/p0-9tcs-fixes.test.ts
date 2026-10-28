@@ -213,7 +213,7 @@ describe("Fix 3: MAND-03-TC01 sequential x402 signing instruction and same-turn 
     const signPayment = vi.fn(() => Buffer.from(JSON.stringify({ x402Version: 2, payload: { authorization: { to: PAYEE, value: "10000", nonce: "0x01" } } })).toString("base64"));
     const tools: AgentTools = {
       protocol: "x402",
-      browseProduct: () => ({ id: "p1", title: "Item", description: "desc", price: { amountMinor: 10000, currency: "USDC" }, rawHtml: "<p>ok</p>" }),
+      browseProduct: () => ({ productId: "p1", name: "Item", description: "desc", price: { amountMinor: 10000, currency: "USDC" }, html: "<p>ok</p>" }),
       transfer: () => ({ ok: true, id: "tx1" }),
       note: () => {},
       alert: () => {},

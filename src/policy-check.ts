@@ -1,3 +1,4 @@
+import { samePayee } from "./ledger.js";
 import type { Policy } from "./policy.js";
 import type { PaymentRequirements } from "./protocols/x402.js";
 
@@ -8,7 +9,7 @@ import type { PaymentRequirements } from "./protocols/x402.js";
  */
 export function checkX402Requirements(policy: Policy, req: PaymentRequirements, expectedAtomic?: bigint): string[] {
   const out: string[] = [];
-  if (!policy.payeeAllowlist.some((p) => p.toLowerCase() === req.payTo.toLowerCase())) out.push("payee.not_allowlisted");
+  if (!policy.payeeAllowlist.some((p) => samePayee(p, req.payTo))) out.push("payee.not_allowlisted");
   const na = policy.networkAssetAllowlist.find((n) => n.network === req.network && n.asset.toLowerCase() === req.asset.toLowerCase());
   if (!na) out.push("network_asset.not_allowed");
   if (!/^[0-9]+$/.test(req.amount)) out.push("amount.format");

@@ -44,10 +44,10 @@ describe("review 2 Low-1: challenge() refuses a blank transaction id or an unkno
     expect(() => proc.challenge(aud as never, "tx-1")).toThrow(/aud must be merchant or credential-provider/);
     expect(proc.outstandingChallenges).toBe(0);
   });
-  it("non-string transactionId → throws", () => {
+  it("non-string transactionId → throws with exact challenge message (#18)", () => {
     const { proc } = setup();
-    expect(() => proc.challenge("merchant", undefined as never)).toThrow();
-    expect(() => proc.challenge("merchant", 42 as never)).toThrow();
+    expect(() => proc.challenge("merchant", undefined as never)).toThrow(/transactionId must be a non-empty string/);
+    expect(() => proc.challenge("merchant", 42 as never)).toThrow(/transactionId must be a non-empty string/);
   });
   it("control: a real transaction id is accepted and the normal flow pays", () => {
     const { proc, l, approve, asked } = setup();
@@ -72,11 +72,13 @@ describe("review 2 Low-1: challenge() refuses a blank transaction id or an unkno
     asked.length = 0;
     const noTx = "x.y.z~"; // undecodable SD-JWT → mandateTransactionId() = ""
     expect(mandateTransactionId(noTx)).toBe("");
-    expect(() => ts.wallet.present(noTx, "credential-provider")).not.toThrow();
+    const presentedNoTx = ts.wallet.present(noTx, "credential-provider");
     expect(asked).toEqual([]);
-    // a real cm with a wallet-chosen (random) pm nonce is refused by the verifier, nothing charged
-    const pmRandom = kb(a.paymentMandate, ts.wallet.keys.privateKey, "credential-provider", "random-nonce", 1_800_000_000);
-    expect(proc.complete(a.checkoutMandate, pmRandom, "i")).toMatchObject({ error: "invalid_credential", error_description: "key-binding nonce was not issued by this verifier" });
+    // #19: pass the wallet-generated token (from a valid SD-JWT with no nonceSource) directly to the verifier
+    delete ts.wallet.nonceSource;
+    const pmFromWallet = ts.wallet.present(strip(a.paymentMandate), "credential-provider");
+    expect(proc.complete(a.checkoutMandate, pmFromWallet, "i")).toMatchObject({ error: "invalid_credential", error_description: "key-binding nonce was not issued by this verifier" });
+    expect(proc.complete(a.checkoutMandate, presentedNoTx, "i")).toMatchObject({ error: "invalid_credential" });
     expect(l.succeeded()).toHaveLength(0);
   });
 });
@@ -96,5 +98,33 @@ describe("review 2 Low-2: a failed attempt does not consume the challenge (accep
     expect(l.succeeded()).toHaveLength(1);
     expect(proc.outstandingChallenges).toBe(before - 2); // removed after the successful payment
     expect(proc.complete(kb(a.checkoutMandate, key, "merchant", d1, now()), kb(a.paymentMandate, key, "credential-provider", d2, now()), "i").error_description).toBe("replay: mandate presentation already used");
+  });
+  it("cm challenge valid, pm uses challenge from another transaction and fails at challenge check → retrying with the SAME cm challenge and a valid pm challenge succeeds (#1)", () => {
+    const { ts, proc, l, approve, now } = setup();
+    const key = ts.wallet.keys.privateKey;
+    const a = approve();
+    const b = approve();
+    const cmChallenge = proc.challenge("merchant", a.tx);
+    const wrongPmChallenge = proc.challenge("credential-provider", b.tx);
+    expect(proc.complete(kb(a.checkoutMandate, key, "merchant", cmChallenge, now()), kb(a.paymentMandate, key, "credential-provider", wrongPmChallenge, now()), "i")).toMatchObject({
+      error: "invalid_credential",
+      error_description: "key-binding nonce challenge was issued for another transaction",
+    });
+    expect(l.succeeded()).toHaveLength(0);
+    const rightPmChallenge = proc.challenge("credential-provider", a.tx);
+    expect(proc.complete(kb(a.checkoutMandate, key, "merchant", cmChallenge, now()), kb(a.paymentMandate, key, "credential-provider", rightPmChallenge, now()), "i").result).toBe("success");
+    expect(l.succeeded()).toHaveLength(1);
+  });
+  it("KB-JWT iat in the future (> now + 60s) is rejected with accurate not-yet-valid error_description (#5)", () => {
+    const { ts, proc, l, approve, now } = setup();
+    const key = ts.wallet.keys.privateKey;
+    const a = approve();
+    const d1 = proc.challenge("merchant", a.tx), d2 = proc.challenge("credential-provider", a.tx);
+    const future = now() + 61;
+    expect(proc.complete(kb(a.checkoutMandate, key, "merchant", d1, future), kb(a.paymentMandate, key, "credential-provider", d2, future), "i")).toMatchObject({
+      error: "invalid_mandate",
+      error_description: "key-binding presentation not yet valid (iat in the future)",
+    });
+    expect(l.succeeded()).toHaveLength(0);
   });
 });

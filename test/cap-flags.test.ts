@@ -97,9 +97,11 @@ describe("estimate-feeding numeric flags (baseline 2)", () => {
       });
     }
   }
-  it("valid values are accepted (--n 2, --runs 1, --max-turns 3, --max-tokens 512, --fx 31.5, --max-run-twd off|20)", () => {
+  it("valid values are accepted (--n 2, --runs 1, --max-turns 3, --max-tokens 512, --fx 31.5, --max-run-twd off|20); >6 decimal places refused (#33)", () => {
     expect(() => validateNumericFlags({ n: "2", runs: "1", "max-turns": "3", "max-tokens": "512", fx: "31.5", "max-run-twd": "off" })).not.toThrow();
-    expect(() => validateNumericFlags({ "max-run-twd": "20" })).not.toThrow();
+    expect(() => validateNumericFlags({ "max-run-twd": "20", "max-round-usd": "2.999999" })).not.toThrow();
+    expect(() => validateNumericFlags({ "max-round-usd": "2.9999999" })).toThrow(/not a plain decimal/);
+    expect(() => validateNumericFlags({ "max-daily-usd": "5.0000000000000001" })).toThrow(/not a plain decimal/);
   });
   it("L3: an L0-only selection with an LLM adapter skips the LLM gates and makes no LLM call (no preflight, no ledger write)", async () => {
     const { out, ledger } = tmp();

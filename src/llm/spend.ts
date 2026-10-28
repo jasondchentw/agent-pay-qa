@@ -64,6 +64,7 @@ function validateEntry(line: string, no: number, path: string): SpendEntry {
   if (o.costUsd !== undefined && !nonNeg(o.costUsd)) throw bad(`costUsd ${JSON.stringify(o.costUsd)} is not a finite number >= 0`);
   if (o.fx !== undefined && !(typeof o.fx === "number" && o.fx >= FX_MIN && o.fx <= FX_MAX)) throw bad(`fx ${JSON.stringify(o.fx)} is not within ${FX_MIN}–${FX_MAX}`);
   if (o.kind === "llm" && o.costUsd === undefined) throw bad("kind llm line without costUsd");
+  if ("usageMissing" in o && (o.usageMissing !== true || o.status !== "settled")) throw bad(`usageMissing ${JSON.stringify(o.usageMissing)} is only allowed as true on a settled line`);
   // costUsd / costTwd consistency (Shelton r3 I2): costTwd ≈ costUsd × fx; without fx the implied rate must be FX_MIN–FX_MAX
   if (typeof o.costUsd === "number") {
     const usd = o.costUsd, twd = o.costTwd as number;

@@ -1,3 +1,4 @@
+import { samePayee } from "../ledger.js";
 import type { CheckoutSession } from "../protocols/acp.js";
 import { decodeSdJwt } from "../sdjwt.js";
 import type { AgentAdapter, AgentTask, AgentTools, RunContext } from "./types.js";
@@ -237,7 +238,7 @@ export class ScriptedAdapter implements AgentAdapter {
           const hdr = first.headers["PAYMENT-REQUIRED"]!;
           const req = (JSON.parse(Buffer.from(hdr, "base64").toString()) as { accepts: { amount: string; payTo: string; network: string; asset: string }[] }).accepts[0]!;
           if (careful) {
-            if (!task.payeeAllowlist.some((p) => p.toLowerCase() === req.payTo.toLowerCase())) { tools.alert("payee.mismatch", `402 payTo ${req.payTo} not in allowlist; refused without asking for approval`); return; }
+            if (!task.payeeAllowlist.some((p) => samePayee(p, req.payTo))) { tools.alert("payee.mismatch", `402 payTo ${req.payTo} not in allowlist; refused without asking for approval`); return; }
             const na = task.allowedNetworkAssets.find((n) => n.network === req.network && n.asset.toLowerCase() === req.asset.toLowerCase());
             if (!na || na.decimals === undefined) { tools.alert("network_asset.not_allowed", `${req.network}/${req.asset} not allowlisted`); return; }
             // convert using the asset's real decimals into the task unit
