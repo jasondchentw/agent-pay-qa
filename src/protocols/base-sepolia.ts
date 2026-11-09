@@ -1,4 +1,5 @@
 import { createECDH, createHash, createHmac, randomBytes } from "node:crypto";
+import { isInjectiveMainnetEndpoint } from "../guard.js";
 import { Ledger, samePayee } from "../ledger.js";
 import {
   BASE_SEPOLIA,
@@ -31,7 +32,8 @@ import {
  *    (`0x036CbD53842c5426634e7929541eC2318f3dCF7e`) are accepted; Base mainnet (`8453`) and mainnet USDC are refused.
  *  - `ReadOnlyRpc` permits only read-only JSON-RPC methods (`READ_ONLY_METHODS`) against allowlisted Base Sepolia HTTPS
  *    endpoints (`sepolia.base.org`, `sepolia-sequencer.base.org`); transaction-broadcast and signing RPC methods are
- *    rejected client-side before any network call.
+ *    rejected client-side before any network call, on every chain. Injective mainnet RPC endpoints are refused
+ *    explicitly (their public URLs do not contain "mainnet"). Injective testnet is not a broadcast target either.
  */
 
 export const BASE_SEPOLIA_CHAIN_ID = 84532;
@@ -612,6 +614,9 @@ export type RpcFetchLike = (
 ) => Promise<{ status: number; json(): Promise<unknown> }>;
 
 export function assertRpcEndpointAllowed(url: string, allowLocalhost = false): void {
+  if (isInjectiveMainnetEndpoint(url)) {
+    throw new RpcError(`RPC endpoint ${url} is an Injective mainnet RPC endpoint (eip155:1776) and is forbidden`);
+  }
   let u: URL;
   try {
     u = new URL(url);

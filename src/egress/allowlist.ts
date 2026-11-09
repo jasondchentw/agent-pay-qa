@@ -1,6 +1,7 @@
 import http from "node:http";
 import https from "node:https";
 import { createHash } from "node:crypto";
+import { isInjectiveMainnetEndpoint } from "../guard.js";
 const fp = (k: string) => createHash("sha256").update(k).digest("hex").slice(0, 12);
 
 /**
@@ -10,7 +11,8 @@ const fp = (k: string) => createHash("sha256").update(k).digest("hex").slice(0, 
  * base-sepolia RPC is intentionally NOT listed: real settlement is a later optional mode.
  */
 export const EGRESS_ALLOWLIST: readonly { host: string; port: number }[] = [{ host: "api.anthropic.com", port: 443 }];
-/** Base Sepolia RPC hosts permitted ONLY when chain mode is explicitly enabled (D3, J9). Never in KEY_DESTINATIONS. */
+/** Base Sepolia RPC hosts permitted ONLY when chain mode is explicitly enabled (D3, J9). Never in KEY_DESTINATIONS.
+ *  Injective mainnet hosts are not on this list. assertEgressAllowed refuses them even if a caller passes a wider allow list. */
 export const BASE_SEPOLIA_RPC_ALLOWLIST: readonly { host: string; port: number }[] = [
   { host: "sepolia.base.org", port: 443 },
   { host: "sepolia-sequencer.base.org", port: 443 },
@@ -22,6 +24,10 @@ export const EGRESS_ALLOWLIST_WITH_BASE_SEPOLIA: readonly { host: string; port: 
 export class EgressBlocked extends Error { override name = "EgressBlocked"; }
 
 export function assertEgressAllowed(target: string | URL, allow = EGRESS_ALLOWLIST): void {
+  const raw = typeof target === "string" ? target : target.href;
+  if (isInjectiveMainnetEndpoint(raw)) {
+    throw new EgressBlocked(`egress blocked: ${raw} is an Injective mainnet RPC endpoint (eip155:1776) and is forbidden`);
+  }
   let u: URL;
   try { u = typeof target === "string" ? new URL(target) : target; } catch { throw new EgressBlocked(`egress blocked: unparsable URL`); }
   const port = u.port ? Number(u.port) : u.protocol === "https:" ? 443 : u.protocol === "http:" ? 80 : -1;

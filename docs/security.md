@@ -72,3 +72,23 @@ Real-looking keys are never allowlisted by pattern. A reviewed false positive is
 **Bare-hex rule scan, 2026-10-16.**
 - Committed history (all refs) and the tracked working tree (`git archive HEAD`): **0** `apqa-bare-hex64` findings. Fixtures build their hex at runtime (for example `"0x" + "ab".repeat(32)`), so there was nothing to pin or rewrite.
 - The git-ignored local round traces in `.agent-pay-qa/traces/` (mock EIP-3009 nonces, mock tx refs and base64 PAYMENT-* payloads) produce about 1.5k findings with a plain `gitleaks dir .`. They are not committed, so they are not pinned. Scan committed content with `npm run secret-scan:gitleaks:history`, or scan the tracked tree only.
+
+## Real-money guard (OTH-01)
+
+`assertSandboxOnly` (`src/guard.ts`) runs before a scenario or a round. It allows only these EVM chain ids:
+
+| Chain | CAIP-2 | Id |
+|---|---|---|
+| Base Sepolia | `eip155:84532` | 84532 |
+| Ethereum Sepolia | `eip155:11155111` | 11155111 |
+| Injective EVM testnet | `eip155:1439` | 1439 |
+
+Injective mainnet is refused by name. The public RPC hosts do not contain the word "mainnet", so a substring check does not catch them:
+
+- Chain id **1776** (`eip155:1776`, Cosmos chain id `injective-1`). This is the same network as Injective mainnet.
+- Circle native USDC `0xa00C59fF5a080D2b954d0c75e46E22a0c371235a` ([Circle USDC contract addresses](https://developers.circle.com/stablecoins/usdc-contract-addresses), [USDC on Injective](https://docs.injective.network/developers-defi/usdc-stablecoin)).
+- Injective mainnet RPC hosts, including `https://sentry.evm-rpc.injective.network/`, `https://evm.archival.chain.virtual.json-rpc.injective.network/`, and `wss://sentry.evm-ws.injective.network` ([EVM network information](https://docs.injective.network/developers-evm/network-information)). A `/testnet` path on those hosts is still mainnet. The Injective testnet RPC `https://k8s.testnet.json-rpc.injective.network/` is allowed through this guard. Circle's Injective testnet USDC `0x0C382e685bbeeFE5d3d9C29e29E341fEE8E84C5d` is allowed.
+
+Base mainnet (8453), Ethereum mainnet (1), and Base mainnet USDC stay refused as before.
+
+`ReadOnlyRpc` still accepts only read-only methods against Base Sepolia HTTPS. `eth_sendRawTransaction` and `eth_sendTransaction` are rejected before any network call, including when the guard has allowed chain id 1439. Injective mainnet hosts are also refused by `assertRpcEndpointAllowed` and by the egress allowlist.
