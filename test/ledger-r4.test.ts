@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { __testHooks, main } from "../src/cli.js";
-import { importMetaPath, KNOWN_REPOS, outerUid, passwdHome, userLedgerPath } from "../src/llm/ledger-location.js";
+import { importMetaPath, outerUid, passwdHome, userLedgerPath } from "../src/llm/ledger-location.js";
 import { SpendLedger } from "../src/llm/spend.js";
+import { legacyDirsToMask } from "./fixtures/decoy-home.js";
 
 // Shelton r4. Throwaway homes/repos under /tmp only; the real home and the real legacy ledger are never touched.
 const llmLine = (usd: number, ts = new Date()) => JSON.stringify({ ts: ts.toISOString(), kind: "llm", costUsd: usd, costTwd: usd * 32.16, fx: 32.16 }) + "\n";
@@ -45,7 +46,6 @@ describe("S1: outer user inside a user namespace", () => {
   // REAL test, no hooks: the built CLI under the same `unshare --user --map-root-user --net` as scripts/sandbox.sh (+ --mount, so
   // a throwaway dir can be bind-mounted over the real home and over the real legacy-ledger dir; the real ones stay invisible).
   const realHome = userInfo().homedir;
-  const legacyDir = join(KNOWN_REPOS[0]!, ".agent-pay-qa");
   const can = spawnSync("unshare", ["--user", "--map-root-user", "--mount", "--net", "true"]).status === 0;
   let dist = "";
   beforeAll(() => {
@@ -60,7 +60,8 @@ describe("S1: outer user inside a user namespace", () => {
     const script = [
       "set -e",
       `mount --bind ${home} ${realHome}`,
-      existsSync(legacyDir) ? `mount --bind ${leg} ${legacyDir}` : "true",
+      // Hide any real legacy dir that exists here (historical KNOWN_REPOS path, or this checkout). A missing path is not an error.
+      ...(legacyDirsToMask().map((dir) => `mount --bind ${leg} ${dir}`)),
       `test -f ${realHome}/.apq-throwaway-marker`, // refuse to run unless the throwaway home is what we see
       `cd ${cwd}`,
       ...cmds,
@@ -71,7 +72,14 @@ describe("S1: outer user inside a user namespace", () => {
     const base = mkdtempSync(join(tmpdir(), "apq-ns-"));
     const home = join(base, "home"); mkdirSync(home, { mode: 0o700 }); writeFileSync(join(home, ".apq-throwaway-marker"), "");
     const leg = join(base, "leg"); mkdirSync(leg, { mode: 0o700 }); const legText = llmLine(1.25); writeFileSync(join(leg, "spend-ledger.jsonl"), legText);
-    const cwd = join(base, "cwd"); mkdirSync(cwd);
+    // The legacy file also lives in a temp git repo used as cwd. init-ledger scans that worktree, so the import does not
+    // depend on the historical /workspace/agent-pay-qa directory existing. When that directory does exist it is masked
+    // with the same bytes (identical duplicate, still one import).
+    const cwd = mkdtempSync(join(tmpdir(), "apq-r4-repo-"));
+    const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+    execFileSync("git", ["init", "-q", "-b", "master"], { cwd, env: gitEnv, stdio: "ignore" });
+    mkdirSync(join(cwd, ".agent-pay-qa"));
+    writeFileSync(join(cwd, ".agent-pay-qa", "spend-ledger.jsonl"), legText);
     const r = sandboxed(home, leg, cwd, [
       `node ${dist} init-ledger`,
       `node ${dist} round --adapter anthropic:claude-haiku-5-5 --no-count-tokens true --dry-run`,
