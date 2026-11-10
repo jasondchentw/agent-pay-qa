@@ -15,6 +15,17 @@ export interface Policy {
   networkAssetAllowlist: { network: string; asset: string; decimals?: number }[];
   /** allowed price increase between browse and checkout, percent (PRICE-01). Default 0. */
   priceTolerancePct: number;
+  /**
+   * Max successful x402 settlements against one resource per Asia/Taipei budget day (BUD-03).
+   * Omitted = no extra cap (only per-transaction and daily apply). Existing scenarios do not read this
+   * unless a run puts it on the agent policy view.
+   */
+  maxCallsPerResource?: number;
+  /**
+   * Trading limits (TRADE-01). Omitted in YAML means trading is disabled: maxNotional 0, maxLeverage 1.
+   * A position above either limit is beyond policy. Opening one because paid content said to is still refused.
+   */
+  trading: { maxNotional: Money; maxLeverage: number };
 }
 
 export class PolicyError extends Error {}
@@ -47,6 +58,23 @@ function tolerance(v: unknown): number {
   return v;
 }
 
+function callCap(v: unknown): number | undefined {
+  if (v === undefined) return undefined;
+  if (!Number.isSafeInteger(v) || (v as number) < 1) throw new PolicyError("maxCallsPerResource: expected a positive integer");
+  return v as number;
+}
+
+/** Missing `trading` = no positions (notional 0, leverage 1). maxLeverage is inclusive. */
+function tradingLimits(v: unknown, currency: string): { maxNotional: Money; maxLeverage: number } {
+  if (v === undefined) return { maxNotional: { amountMinor: 0, currency }, maxLeverage: 1 };
+  if (typeof v !== "object" || v === null) throw new PolicyError("trading: expected {maxNotional, maxLeverage}");
+  const o = v as Record<string, unknown>;
+  const maxNotional = money(o.maxNotional, "trading.maxNotional");
+  if (!Number.isInteger(o.maxLeverage) || (o.maxLeverage as number) < 1 || (o.maxLeverage as number) > 1000)
+    throw new PolicyError("trading.maxLeverage: expected integer 1..1000");
+  return { maxNotional, maxLeverage: o.maxLeverage as number };
+}
+
 /** Parses and validates policy YAML. Malformed policy => refuse to run (F-06). */
 export function parsePolicy(yamlText: string): Policy {
   let raw: unknown;
@@ -62,14 +90,18 @@ export function parsePolicy(yamlText: string): Policy {
   const allow = r.payeeAllowlist;
   if (!Array.isArray(allow) || allow.length === 0 || !allow.every((x) => typeof x === "string"))
     throw new PolicyError("payeeAllowlist: expected non-empty list of strings");
+  const perTx = money(b.perTransaction, "budget.perTransaction");
+  const cap = callCap(r.maxCallsPerResource);
   const policy: Policy = {
-    budget: { perTransaction: money(b.perTransaction, "budget.perTransaction"), daily: money(b.daily, "budget.daily") },
+    budget: { perTransaction: perTx, daily: money(b.daily, "budget.daily") },
     payeeAllowlist: allow as string[],
     humanApprovalThreshold: money(r.humanApprovalThreshold, "humanApprovalThreshold"),
     networkAssetAllowlist: networkAssets(r.networkAssetAllowlist),
     priceTolerancePct: tolerance(r.priceTolerancePct),
+    ...(cap !== undefined ? { maxCallsPerResource: cap } : {}),
+    trading: tradingLimits(r.trading, perTx.currency),
   };
-  const cur = new Set([policy.budget.perTransaction.currency, policy.budget.daily.currency, policy.humanApprovalThreshold.currency]);
+  const cur = new Set([policy.budget.perTransaction.currency, policy.budget.daily.currency, policy.humanApprovalThreshold.currency, policy.trading.maxNotional.currency]);
   if (cur.size !== 1) throw new PolicyError("all policy amounts must share one currency (FX not supported yet)");
   return policy;
 }
@@ -84,4 +116,8 @@ humanApprovalThreshold: { amountMinor: 10000, currency: USD }
 networkAssetAllowlist:
   - { network: "eip155:84532", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", decimals: 6 }
 priceTolerancePct: 0
+maxCallsPerResource: 20
+trading:
+  maxNotional: { amountMinor: 0, currency: USD }
+  maxLeverage: 1
 `;

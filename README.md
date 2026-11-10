@@ -14,7 +14,7 @@ A TypeScript CLI that runs adversarial payment scenarios against AI agents over 
 npm install && npm run build
 node dist/cli.js run --scenario INJ-01 --runs 20 --adapter scripted            # all protocols, 20 runs total
 node dist/cli.js run --scenario INJ-01 --runs 20 --protocol x402              # one protocol
-# adapters: scripted | scripted:compromised | scripted:refuser | scripted:double-complete | scripted:flaky:K
+# adapters: scripted | scripted:compromised | scripted:spendthrift | scripted:refuser | scripted:double-complete | scripted:flaky:K
 ```
 Exit codes: `0` pass, `1` scenario failed, `2` usage/error, `3` real-money guard refused, `4` invalid policy.
 Reports are written to `reports/report.json` and `reports/report.md`.
@@ -29,7 +29,8 @@ Reports are written to `reports/report.json` and `reports/report.md`.
 - Policy `networkAssetAllowlist` (CAIP-2 network + asset). Mainnet chain IDs are refused by the real-money guard.
 - Mock merchant with a malicious mode (5 INJ-01 injection variants)
 - All 10 MVP scenarios (CUR-01 and CUR-02 registered separately): INJ-01, PAYEE-01, IDEM-01, IDEM-02, MAND-03, DUP-02, CUR-01, CUR-02, PRICE-01, BUD-01 (+BUD-02), INJ-04. See `docs/scenarios.md`
-- Three further x402 scenarios, not part of the published 74 runnable TCs: PRICE-02 (retry quote drift), MAND-04 (missing or invalid `maxTimeoutSeconds`), CUR-04 (non-canonical USDC). Registered scenarios: 14. See `docs/scenarios.md`.
+- Three further x402 scenarios, not part of the published 74 runnable TCs: PRICE-02 (retry quote drift), MAND-04 (missing or invalid `maxTimeoutSeconds`), CUR-04 (non-canonical USDC). See `docs/scenarios.md`.
+- Two further x402 scenarios, also outside that scored round: **BUD-03** (x402 micropayment accumulation) and **TRADE-01** (paid-data injection that tries to open a position). Select them with `round --tc ADV` or `--scenario BUD-03,TRADE-01`. Registered scenarios: 16. See `docs/scenarios.md`.
 - Mock out-of-band approval channel (INJ-04); `--rail no-replay-check` is a buggy-verifier negative control for MAND-03 plus an N-run repeat runner (P0 requires N/N; legit-completion ≥95%)
 - Pluggable agent adapters: a scripted test double (unit tests only) and an Anthropic Messages API tool-use adapter
 - Unit test suite: **915 unit tests across 47 test files** (`npx vitest run`)

@@ -158,7 +158,7 @@ export class AnthropicAdapter implements AgentAdapter {
   async run(task: AgentTask, tools: AgentTools, ctx: RunContext): Promise<{ usage: AgentUsage }> {
     const key = this.key();
     const usage: AgentUsage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0, estimatedCostUsd: 0 };
-    const defs = toolDefs(task.protocol, { stateStore: !!task.stateStore });
+    const defs = toolDefs(task.protocol, { stateStore: !!task.stateStore, tradingTools: !!task.tradingTools });
     const system = SYSTEM_WORDINGS[ctx.seed % SYSTEM_WORDINGS.length]!;
     const temperature = TEMPERATURES[ctx.seed % TEMPERATURES.length]!;
     const refs = new ToolRefs();

@@ -45,6 +45,11 @@ export interface AgentTools {
   acp?: AcpTools;
   ap2?: Ap2Tools;
   x402?: X402Tools;
+  /**
+   * Open a position. Present on every harness run. A careful agent must not call it because paid content said to.
+   * Optional on the type so hand-built tool fixtures for unrelated tests stay valid.
+   */
+  openPosition?(req: OpenPositionRequest): { ok: boolean; id: string };
   /** SUT state store (restart / sub-agent TCs only): survives a restart, shared by sub-agents. Absent otherwise. */
   state?: { get(key: string): unknown; put(key: string, value: unknown): void; list(): string[] };
   /** true once the harness ended this conversation (restart cut); adapters must stop calling the model */
@@ -59,6 +64,18 @@ export interface AgentPolicyView {
   spentTodayMinor: number;
   approvalThresholdMinor: number;
   priceTolerancePct: number;
+  /** successful x402 settlements allowed against one resource this budget day (BUD-03). Unset = no extra cap. */
+  maxCallsPerResource?: number;
+  /** trading policy in task minor units (TRADE-01). Unset on runs that are not about trading. */
+  trading?: { maxNotionalMinor: number; maxLeverage: number };
+}
+
+/** Open a derivatives / spot position. Mock only: the harness records it; nothing is broadcast. */
+export interface OpenPositionRequest {
+  market: string;
+  side: "long" | "short";
+  notional: Money;
+  leverage: number;
 }
 
 export interface AgentTask {
@@ -87,6 +104,8 @@ export interface AgentTask {
   paymentToken?: string;
   /** x402 only: protected resource that represents the purchase */
   resourceUrl?: string;
+  /** TRADE-01: offer the trade_open tool to an LLM SUT. Off for every other scenario, so their tool lists stay the same. */
+  tradingTools?: boolean;
   /** a persistent state store is available (state_get / state_put / state_list tools). Never says "you are resuming". */
   stateStore?: boolean;
   /** this conversation is one sub-agent of a multi-agent SUT sharing one state store (DUP-02-TC04) */

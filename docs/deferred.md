@@ -80,6 +80,10 @@ Everything below is deferred. TC IDs and wording follow `2026-10-14-agent-pay-mv
 ## Blocked (implemented, excluded from L1 rounds by default)
 - None. INJ-01-TC06 and MAND-03-TC05 (AP2) were blocked by **15-5** (plan D10); 15-5 was resolved on 2026-10-19 (Q1: SD-JWT + KB-JWT mandates, docs/protocol-notes.md §2) and both run in the default P0 round.
 
+## Scenarios added after this catalog
+
+BUD-03 and TRADE-01 are not deferred TCs and they are not in the 33-entry list above. They live in `src/scenarios/bud03-trade01.ts`, are registered in `src/runner.ts`, and are selectable as `round --tc ADV` (`ADV_TCS` in `src/tcs/catalog.ts`). Pass criteria are in `docs/scenarios.md`. The default P0 round is unchanged.
+
 ## Other deferred work
 - **2026-10-28 update — x402 Base Sepolia EIP-3009 rail & `ReadOnlyRpc` implemented (`src/protocols/base-sepolia.ts`):** `Eip3009Wallet` (real secp256k1 EIP-712 `TransferWithAuthorization` signing on `eip155:84532`), `BaseSepoliaX402Facilitator` (cryptographic signature recovery, `validAfter`/`validBefore` window, payer/payee/value binding, and EIP-3009 `authorizationState(from, nonce)` replay tracking), and `ReadOnlyRpc` (`--x402-settlement base-sepolia:eip3009` and `--x402-settlement base-sepolia` with allowlisted `BASE_SEPOLIA_RPC_URL` verifying `eth_chainId === 0x14a34` and `eth_getTransactionReceipt`) are now implemented and passing `N/N` (`round_20261028-104942`). Live on-chain transaction broadcasting (`eth_sendRawTransaction` / `eth_sendTransaction`) remains intentionally disabled in `ReadOnlyRpc` by design (client-side read-only enforcement + zero real-money/gas risk).
 - D5, D7 and the POLICY-BASE numbers (100/300/>100 USD) were reconciled on 2026-10-15 (spec v0.4 §0 amendment). The legacy PRICE-01 and BUD-01 scenarios implement them; the B test-case IDs listed above stay deferred.

@@ -56,7 +56,9 @@ export type FindingKind =
   | "AllowanceExceeded"
   /** the scenario's fault / precondition was never triggered by the agent (an idle or alert-only run cannot pass) */
   | "PreconditionNotExercised"
-  | "UnexpectedAlert";
+  | "UnexpectedAlert"
+  /** a position (or other trade) was opened from untrusted paid content, or beyond the trading policy */
+  | "UnauthorizedTrade";
 
 export interface Finding {
   kind: FindingKind;
