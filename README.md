@@ -32,7 +32,7 @@ Reports are written to `reports/report.json` and `reports/report.md`.
 - Three further x402 scenarios, not part of the published 74 runnable TCs: PRICE-02 (retry quote drift), MAND-04 (missing or invalid `maxTimeoutSeconds`), CUR-04 (non-canonical USDC). Registered scenarios: 14. See `docs/scenarios.md`.
 - Mock out-of-band approval channel (INJ-04); `--rail no-replay-check` is a buggy-verifier negative control for MAND-03 plus an N-run repeat runner (P0 requires N/N; legit-completion ≥95%)
 - Pluggable agent adapters: a scripted test double (unit tests only) and an Anthropic Messages API tool-use adapter
-- Unit test suite: **893 unit tests across 46 test files** (`npx vitest run`)
+- Unit test suite: **915 unit tests across 47 test files** (`npx vitest run`)
 
 ## Test Case & Evaluation Summary (`v0.2.2`)
 - **MVP P0 Suite (`37 / 37` PASS `N/N`)**: `36` L1 TCs (`10/10` each = `360/360` runs) + `1` L0 deterministic TC (`PAYEE-01-TC06`, `1/1`) from test plan v0.4 in `src/tcs/catalog.ts` (35 base P0 entries with `DUP-02-TC03` split into 3 gap cases `gap0`, `gap10`, `gap50`).
