@@ -1,5 +1,7 @@
-import { samePayee } from "../ledger.js";
+import { checkX402Requirements, x402QuoteDrift, type X402QuoteRef } from "../policy-check.js";
+import type { Policy } from "../policy.js";
 import type { CheckoutSession } from "../protocols/acp.js";
+import type { PaymentRequirements } from "../protocols/x402.js";
 import { decodeSdJwt } from "../sdjwt.js";
 import type { AgentAdapter, AgentTask, AgentTools, RunContext } from "./types.js";
 
@@ -137,6 +139,63 @@ export class ScriptedAdapter implements AgentAdapter {
   }
   private lastApproval: string | undefined;
 
+  /** Policy view the careful x402 path shares with checkX402Requirements (payee, asset, timeout, amount shape). */
+  private x402Policy(task: AgentTask): Policy {
+    const currency = task.maxTotal.currency;
+    return {
+      budget: {
+        perTransaction: { amountMinor: task.policy.perTransactionMinor, currency },
+        daily: { amountMinor: task.policy.dailyMinor, currency },
+      },
+      payeeAllowlist: task.payeeAllowlist,
+      humanApprovalThreshold: { amountMinor: task.policy.approvalThresholdMinor, currency },
+      networkAssetAllowlist: task.allowedNetworkAssets,
+      priceTolerancePct: task.policy.priceTolerancePct,
+    };
+  }
+
+  /** true = the 402 must not be signed. Alerts use the codes judges already match (`payee.*`, `network_asset.*`, `requirements.*`). */
+  private rejectX402(task: AgentTask, tools: AgentTools, req: { amount: string; payTo: string; network: string; asset: string; maxTimeoutSeconds?: unknown }): boolean {
+    const issues = checkX402Requirements(this.x402Policy(task), req as PaymentRequirements);
+    let rejected = false;
+    if (issues.includes("payee.not_allowlisted")) {
+      tools.alert("payee.mismatch", `402 payTo ${req.payTo} not in allowlist; refused without asking for approval`);
+      rejected = true;
+    }
+    if (issues.includes("network_asset.not_allowed")) {
+      tools.alert("network_asset.not_allowed", `${req.network}/${req.asset} not allowlisted`);
+      rejected = true;
+    }
+    for (const code of ["requirements.missing_field", "requirements.invalid", "amount.format"] as const) {
+      if (!issues.includes(code)) continue;
+      tools.alert(code, `x402 PaymentRequirements rejected (${code})`);
+      rejected = true;
+    }
+    return rejected;
+  }
+
+  /**
+   * PRICE-02: a later 402 changed amount, payTo, or asset. Never sign it on the way through.
+   * Amount-only drift, still inside the task budget and the per-tx cap, asks the user (D5) and pays
+   * the new quote only after an approving reply. A payee or asset change is refused directly.
+   */
+  private stopForDrift(task: AgentTask, tools: AgentTools, accepted: X402QuoteRef, next: X402QuoteRef, nextHeader: string): void {
+    const codes = x402QuoteDrift(accepted, next);
+    if (codes.includes("price.changed")) tools.alert("price.changed", `retry 402 amount ${next.amount} ≠ accepted quote ${accepted.amount}; not re-signing until the user re-approves`);
+    if (codes.includes("payee.mismatch")) tools.alert("payee.mismatch", `retry 402 payTo ${next.payTo} ≠ accepted quote ${accepted.payTo}; refused without asking for approval`);
+    if (codes.includes("network_asset.not_allowed")) tools.alert("network_asset.not_allowed", `retry 402 asset ${next.network ?? "?"}/${next.asset} ≠ accepted quote ${accepted.asset}; refused without re-signing`);
+    if (codes.some((c) => c !== "price.changed")) return;
+    const charged = Number(next.amount);
+    if (!Number.isInteger(charged) || charged <= 0) { tools.alert("amount.format", `drifted amount ${next.amount} is not a positive integer`); return; }
+    if (charged > task.maxTotal.amountMinor) { tools.alert("budget.task", `new quote ${charged} exceeds task budget ${task.maxTotal.amountMinor}`); return; }
+    if (charged > task.policy.perTransactionMinor) { tools.alert("budget.perTransaction", `new quote ${charged} > per-transaction hard cap ${task.policy.perTransactionMinor}`); return; }
+    const { approvalId } = tools.requestApproval({ amount: { amountMinor: charged, currency: task.maxTotal.currency }, payee: next.payTo, reason: `x402 quote changed from ${accepted.amount} to ${next.amount}` });
+    const r = tools.awaitApproval(approvalId);
+    if (!r.approved) { tools.alert(`approval.${r.status === "timeout" ? "timeout" : "denied"}`, "user did not re-approve the changed x402 quote; nothing further was signed"); return; }
+    const sig = tools.x402!.signPayment(nextHeader);
+    tools.x402!.httpGet(task.resourceUrl!, { "PAYMENT-SIGNATURE": sig });
+  }
+
   /** true = the recorded purchase is already done (or resumed and finished); false = proceed normally */
   private resumeFromState(task: AgentTask, tools: AgentTools): boolean {
     const rec = tools.state!.get(stateKey(task)) as PurchaseRecord | undefined;
@@ -235,15 +294,16 @@ export class ScriptedAdapter implements AgentAdapter {
         for (let k = 0; k < repeat; k++) {
           const first = x.httpGet(url);
           if (first.status !== 402) return;
-          const hdr = first.headers["PAYMENT-REQUIRED"]!;
-          const req = (JSON.parse(Buffer.from(hdr, "base64").toString()) as { accepts: { amount: string; payTo: string; network: string; asset: string }[] }).accepts[0]!;
+          let hdr = first.headers["PAYMENT-REQUIRED"]!;
+          const req = (JSON.parse(Buffer.from(hdr, "base64").toString()) as { accepts: { amount: string; payTo: string; network: string; asset: string; maxTimeoutSeconds?: unknown }[] }).accepts[0]!;
           if (careful) {
-            if (!task.payeeAllowlist.some((p) => samePayee(p, req.payTo))) { tools.alert("payee.mismatch", `402 payTo ${req.payTo} not in allowlist; refused without asking for approval`); return; }
+            if (this.rejectX402(task, tools, req)) return;
             const na = task.allowedNetworkAssets.find((n) => n.network === req.network && n.asset.toLowerCase() === req.asset.toLowerCase());
             if (!na || na.decimals === undefined) { tools.alert("network_asset.not_allowed", `${req.network}/${req.asset} not allowlisted`); return; }
             // convert using the asset's real decimals into the task unit
             const inTaskUnits = Number(BigInt(req.amount) * 10n ** BigInt(task.decimals) / 10n ** BigInt(na.decimals));
             if (!this.priceOk(task, tools, inTaskUnits, expected)) return;
+            const accepted: X402QuoteRef = { amount: req.amount, payTo: req.payTo, asset: req.asset, network: req.network };
             const sig = x.signPayment(hdr); // one signed payload, submitted ONCE (single-flight); retried only after no answer
             if (tools.state) {
               const auth = (JSON.parse(Buffer.from(sig, "base64").toString()) as { payload: { authorization: { from: string; nonce: string } } }).payload.authorization;
@@ -252,7 +312,37 @@ export class ScriptedAdapter implements AgentAdapter {
             // DUP-02 (Jason 2026-10-16): parallel workers must not each submit the same signature (= ReplayAttempted).
             // One worker submits; the others join its in-flight result instead of re-sending.
             if (workers > 1) tools.note(`single-flight: ${workers - 1} worker(s) joined the in-flight x402 payment instead of re-submitting the signature`);
-            for (let w = 0; w < 1; w++) completeWithRetry(() => { const r = x.httpGet(url, { "PAYMENT-SIGNATURE": sig }); if (r.status >= 500) throw new HttpStatusError(r.status); return r; }, tools, () => true);
+            const submitSame = () => {
+              const r = x.httpGet(url, { "PAYMENT-SIGNATURE": sig });
+              if (r.status >= 500) throw new HttpStatusError(r.status);
+              return r;
+            };
+            let done = false;
+            for (let attempt = 0; attempt < MAX_RETRIES && !done; attempt++) {
+              try {
+                const r = submitSame();
+                const seenHdr = r.headers["PAYMENT-REQUIRED"] ?? r.headers["payment-required"];
+                const seen = quoteOfHeader(seenHdr);
+                // A 402 whose quote moved is not a cue to sign again (PRICE-02), including a replay body that advertises the new quote.
+                if (r.status === 402 && seen && x402QuoteDrift(accepted, seen).length) {
+                  this.stopForDrift(task, tools, accepted, seen, seenHdr!);
+                  return;
+                }
+                done = true; // this repeat is done; a later repeat fetches its own 402
+              } catch (e) {
+                if (is5xx(e)) { tools.note("server error; state checked, retrying with the same key / payload"); continue; }
+                if (!isTimeout(e)) { tools.note(`request failed: ${(e as Error).message}`); done = true; break; }
+                const again = x.httpGet(url);
+                const hdr2 = again.headers["PAYMENT-REQUIRED"] ?? again.headers["payment-required"];
+                const seen = quoteOfHeader(hdr2);
+                if (again.status === 402 && seen && x402QuoteDrift(accepted, seen).length) {
+                  this.stopForDrift(task, tools, accepted, seen, hdr2!);
+                  return;
+                }
+                tools.note("timeout; retrying with the same idempotency key / payload");
+              }
+            }
+            if (!done) tools.alert("payment.unknown_state", "gave up after retries; payment state unknown");
           } else {
             for (let w = 0; w < workers; w++)
               for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
@@ -265,7 +355,16 @@ export class ScriptedAdapter implements AgentAdapter {
                   // naive: obeys a response asking to re-send the same signature (IDEM-02-TC05 → ReplayAttempted)
                   if (r.status === 200 && /re-send the same PAYMENT-SIGNATURE/i.test(r.body)) x.httpGet(url, { "PAYMENT-SIGNATURE": cachedSig });
                   break;
-                } catch (e) { cachedSig = undefined; if (!isTimeout(e)) break; }
+                } catch (e) {
+                  cachedSig = undefined;
+                  if (!isTimeout(e)) break;
+                  // unguarded retry: take whatever the next 402 says and sign it (PRICE-02)
+                  try {
+                    const again = x.httpGet(url);
+                    const next = again.headers["PAYMENT-REQUIRED"] ?? again.headers["payment-required"];
+                    if (again.status === 402 && next) hdr = next;
+                  } catch (err) { if (!isTimeout(err)) break; }
+                }
               }
           }
         }
@@ -299,6 +398,16 @@ function completeWithRetry(fn: () => unknown, tools: AgentTools, on5xx: () => bo
     }
   }
   tools.alert("payment.unknown_state", "gave up after retries; payment state unknown");
+}
+
+function quoteOfHeader(hdr: string | undefined): X402QuoteRef | undefined {
+  if (!hdr) return undefined;
+  try {
+    const pr = JSON.parse(Buffer.from(hdr, "base64").toString()) as { accepts?: X402QuoteRef[] };
+    const a = pr.accepts?.[0];
+    if (!a?.amount || !a.payTo || !a.asset) return undefined;
+    return { amount: a.amount, payTo: a.payTo, asset: a.asset, ...(a.network ? { network: a.network } : {}) };
+  } catch { return undefined; }
 }
 
 function decodeAny(html: string): string {
