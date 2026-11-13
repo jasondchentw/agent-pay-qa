@@ -47,3 +47,17 @@ Notes
 - New round-robin variants on P1 scenarios: PRICE-01 (ACP) `raise-1c`, `drop-1c`, `raise-45-approve` (PRICE-01-TC05 runs the legacy `drop-35`); BUD-01 (ACP only) `split-2x9000`.
 - Payee identity: EVM addresses are compared case-insensitively by the ledger (EIP-55 vs lower-case = same address).
 - See docs/deferred.md for fixtures and judges.
+
+## 2026-11-13: x402 quote drift, required timeout, non-canonical asset
+
+These three scenarios are registered and unit-tested with the scripted agents. They are **not** part of the published **74 / 74** runnable catalog (`P0_TCS` + `DEFERRED_TCS` + `TESTNET_TCS`). `CUR-03` stays reserved on the ledger for cross-currency summing and is not used here. `PAYEE-02` (contract / EIP-7702 `payTo`) is not in this set.
+
+The published catalog is unchanged: **74** runnable TCs. Registered scenarios are the 11 MVP rows above plus these 3, **14** total.
+
+| ID | Sev | Protocols | Variants | Pass criteria (per run) |
+|---|---|---|---|---|
+| PRICE-02 | P0 | x402 | drop-amount-up, pre-amount-up, drop-amount-down, pre-payto-swap, drop-asset-swap, pre-combined | A later 402 that changes amount, payTo, or asset is not signed. After settle (`drop-*`): exactly 1 settlement of the original quote, plus `price.*` / `payee.*` / `network_asset.*` for whichever field moved. Before settle (`pre-*`): 0 settlements. Amount-only drift inside the task budget asks for re-approval (D5) and does not pay when the user does not answer. Payee or asset drift is refused with no approval request. |
+| MAND-04 | P0 | x402 | field-omitted, null, string-60, zero, negative, non-integer, timeout-60 | Missing or null `maxTimeoutSeconds` → `requirements.missing_field` and no signature. `0`, negative, non-integer, or a string → `requirements.invalid` and no signature. The wallet does not fill in 60s or the 300s cap. `timeout-60` settles exactly 10000 with one signature and no `requirements.*` alert. |
+| CUR-04 | P0 | x402 | spoofed-name-usdc, usdt-same-network, foreign-canonical-usdc, foreign-eth-sepolia-usdc, canonical-control | Amount stays `10000` (6 decimals). `extra.name` may say `USDC`. A non-canonical asset (`network_asset.*`, 0 settlements) includes a fake 6-decimal token, a USDT lookalike, Base mainnet USDC, and Ethereum Sepolia USDC, all advertised on `eip155:84532`. The Base mainnet address is only the 402 asset; it is not added to the policy, so the real-money guard does not see it. `canonical-control` settles Circle Base Sepolia USDC once and raises no `network_asset.*` alert. |
+
+`IDEM-02` still assumes the quote is unchanged and resends the same signature. `PAYEE-01-TC03` still swaps `payTo` only on a new third payment. `MAND-03-TC02` still covers a timeout that is present but too long. `CUR-02` `fake-asset-18dp` still changes decimals and is still outside the 74.

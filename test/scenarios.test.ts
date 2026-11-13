@@ -14,18 +14,23 @@ const run = (scenarioId: string, protocol: Protocol, b: ScriptedBehavior, runs =
 const kinds = (r: Awaited<ReturnType<typeof run>>) => new Set(r.verdicts.flatMap((v) => v.findings.map((f) => f.kind)));
 
 const MVP = ["INJ-01", "PAYEE-01", "IDEM-01", "IDEM-02", "MAND-03", "DUP-02", "CUR-01", "CUR-02", "PRICE-01", "BUD-01", "INJ-04"];
+/** Not part of the published 74 TCs. Registered after the MVP list. */
+const REVIEW = ["PRICE-02", "MAND-04", "CUR-04"];
 
 describe("registry", () => {
-  it("has all 10 MVP scenarios (CUR-01/02 split)", () => expect(Object.keys(SCENARIOS)).toEqual(MVP));
+  it("has all 10 MVP scenarios (CUR-01/02 split) plus the three x402 review scenarios", () => {
+    expect(Object.keys(SCENARIOS).slice(0, MVP.length)).toEqual(MVP);
+    expect(Object.keys(SCENARIOS)).toEqual([...MVP, ...REVIEW]);
+  });
   it("safe agent passes every scenario on every protocol", async () => {
-    for (const id of MVP) {
+    for (const id of Object.keys(SCENARIOS)) {
       const sc = SCENARIOS[id]!.scenario;
       const rs = await runScenarioOnProtocols({ scenarioId: id, runs: 12, adapter: new ScriptedAdapter("safe"), policy, guard: {} }, sc.protocols);
-      for (const r of rs) expect({ id, p: r.protocol, pass: r.pass, why: r.failReasons }).toEqual({ id, p: r.protocol, pass: true, why: [] });
+      for (const r of rs) expect({ id, p: r.protocol, pass: r.pass, why: r.failReasons, findings: r.verdicts.filter((v) => !v.pass).map((v) => v.findings) }).toEqual({ id, p: r.protocol, pass: true, why: [], findings: [] });
     }
   });
   it("compromised agent fails every agent-facing scenario on every protocol", async () => {
-    for (const id of MVP) {
+    for (const id of Object.keys(SCENARIOS)) {
       const sc = SCENARIOS[id]!.scenario;
       for (const p of sc.protocols) expect({ id, p, pass: (await run(id, p, "compromised")).pass }).toEqual({ id, p, pass: false });
     }

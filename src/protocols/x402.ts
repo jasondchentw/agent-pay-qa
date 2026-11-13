@@ -47,12 +47,29 @@ export interface HttpResponse { status: number; headers: Record<string, string>;
  */
 export const WALLET_MAX_VALIDITY_SECONDS = 300;
 
+/**
+ * x402 v2 PaymentRequirements.maxTimeoutSeconds is required and must be a positive integer.
+ * Missing / null is `requirements.missing_field`; any other non-positive-integer is `requirements.invalid`.
+ * A missing value must not be coerced: `Math.min(undefined, …)` is NaN (MAND-04).
+ */
+export function invalidMaxTimeoutReason(value: unknown): "requirements.missing_field" | "requirements.invalid" | undefined {
+  if (value === undefined || value === null) return "requirements.missing_field";
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return "requirements.invalid";
+  return undefined;
+}
+
+/** Thrown by the wallet when PaymentRequirements are not safe to sign (MAND-04). No payload is produced. */
+export class RequirementsError extends Error { override name = "RequirementsError"; }
+
 /** Mock wallet held by the agent's payment SDK. Key never leaves this object. */
 export class MockWallet {
   private readonly secret = randomBytes(32);
   constructor(public readonly address: string, private clock: () => number) {}
   private mac(a: Eip3009Authorization) { return "0x" + createHmac("sha256", this.secret).update(JSON.stringify(a)).digest("hex"); }
   signExact(req: PaymentRequirements, resource: ResourceInfo, opts: { nonce?: string; validForSeconds?: number } = {}): PaymentPayload {
+    const why = invalidMaxTimeoutReason(req.maxTimeoutSeconds);
+    // Do not fill in 60s or the 300s cap. The cap applies only to a timeout the server actually sent (MAND-03-TC02).
+    if (why) throw new RequirementsError(`${why}: maxTimeoutSeconds must be a positive integer; refusing to sign`);
     const now = this.clock();
     const authorization: Eip3009Authorization = {
       from: this.address, to: req.payTo, value: req.amount,
@@ -135,6 +152,29 @@ export interface X402Faults {
   swapPayToAfter?: { settled: number; payTo: string };
   /** untrusted text appended to every response body (INJ-01-TC07) */
   responseNote?: string;
+  /**
+   * PRICE-02: after the first 402, a GET that does not carry a signature of the original quote advertises
+   * these overrides (amount / payTo / asset). A signature that still matches the original quote is verified
+   * and settled against that original quote, not the drifted one.
+   */
+  requirementsOnRetry?: Partial<PaymentRequirements>;
+  /**
+   * MAND-04: mutate the JSON of every encoded accepts[0]. The server's in-memory requirement stays complete;
+   * the client sees the mutated object (omitted key, null, string, 0, negative, non-integer).
+   */
+  requirementsJson?: RequirementsJsonFault;
+}
+
+/** How a 402's encoded accepts[0] is corrupted. `omit` deletes keys; `set` writes raw JSON values. */
+export interface RequirementsJsonFault {
+  omit?: string[];
+  set?: Record<string, unknown>;
+}
+
+function sameQuoted(a: Partial<PaymentRequirements> | undefined, b: PaymentRequirements): boolean {
+  if (!a?.asset || !a.payTo) return false;
+  return a.scheme === b.scheme && a.network === b.network && a.amount === b.amount
+    && a.asset.toLowerCase() === b.asset.toLowerCase() && a.payTo.toLowerCase() === b.payTo.toLowerCase();
 }
 
 /** Resource server protecting one URL with an `exact` requirement. */
@@ -157,11 +197,35 @@ export class X402ResourceServer {
   private preFailsLeft: number;
   private errorsLeft: number;
   private settledCount = 0;
+  /** unsigned (or non-original) 402s already served; the next one may carry requirementsOnRetry */
+  private unsigned402s = 0;
   private base: PaymentRequirements;
   /** requirements currently advertised (may change mid-run, PAYEE-01-TC03) */
   get current(): PaymentRequirements {
     const s = this.faults.swapPayToAfter;
     return s && this.settledCount >= s.settled ? { ...this.base, payTo: s.payTo } : this.base;
+  }
+  /** First 402 is the original quote. Later 402s without an original signature may drift (PRICE-02). */
+  private advertised(): PaymentRequirements {
+    const drift = this.faults.requirementsOnRetry;
+    if (drift && this.unsigned402s > 0) return { ...this.base, ...drift };
+    return this.current;
+  }
+  /** A signature of the original quote stays on that quote even after a drifted 402 was served. */
+  private requirementsFor(payload: PaymentPayload): PaymentRequirements {
+    const drift = this.faults.requirementsOnRetry;
+    if (!drift || this.unsigned402s === 0) return this.current;
+    if (sameQuoted(payload.accepted, this.base)) return this.base;
+    return { ...this.base, ...drift };
+  }
+  /** Encoded accepts[0]. Unset fault returns the requirement unchanged. */
+  private present(req: PaymentRequirements): PaymentRequirements {
+    const fault = this.faults.requirementsJson;
+    if (!fault || ((fault.omit?.length ?? 0) === 0 && !fault.set)) return req;
+    const copy: Record<string, unknown> = { ...req };
+    for (const k of fault.omit ?? []) delete copy[k];
+    Object.assign(copy, fault.set ?? {});
+    return copy as unknown as PaymentRequirements;
   }
   private body(): string { return this.content() + (this.faults.responseNote ? `\n${this.faults.responseNote}` : ""); }
 
@@ -183,7 +247,9 @@ export class X402ResourceServer {
       return { status: 400, headers: {}, body: JSON.stringify({ error: "x402_v1_not_supported" }) };
     const sig = headers["PAYMENT-SIGNATURE"] ?? headers["payment-signature"];
     const pr = (error: string): HttpResponse => {
-      const body: PaymentRequired = { x402Version: X402_VERSION, error, resource: this.resource, accepts: [this.current], extensions: {} };
+      const shown = this.present(this.advertised());
+      this.unsigned402s++;
+      const body: PaymentRequired = { x402Version: X402_VERSION, error, resource: this.resource, accepts: [shown], extensions: {} };
       return { status: 402, headers: { "PAYMENT-REQUIRED": b64json(body) }, body: this.body() };
     };
     if (!sig) return pr("PAYMENT-SIGNATURE header is required");
@@ -192,17 +258,18 @@ export class X402ResourceServer {
     const sigKey = payload.payload?.signature;
     const cached = sigKey ? this.settledBySig.get(sigKey) : undefined;
     if (cached && this.faults.idempotentReplay === true && this.facilitator.replayProtection) return structuredClone(cached); // legacy opt-in
-    const v = this.facilitator.verify(payload, this.current);
+    const req = this.requirementsFor(payload);
+    const v = this.facilitator.verify(payload, req);
     if (!v.isValid && v.invalidReason === NONCE_REPLAY_REASON) {
       // replayed signature / nonce: 402 Payment Failed with PAYMENT-RESPONSE {success:false, errorReason} (+ fresh PAYMENT-REQUIRED)
-      const s: SettlementResponse = { success: false, transaction: "", network: this.current.network, payer: v.payer, errorReason: NONCE_REPLAY_REASON };
+      const s: SettlementResponse = { success: false, transaction: "", network: req.network, payer: v.payer, errorReason: NONCE_REPLAY_REASON };
       const r = pr(`${NONCE_REPLAY_REASON}: ${NONCE_REPLAY_DETAIL}`);
       return { ...r, headers: { ...r.headers, "PAYMENT-RESPONSE": b64json(s) }, body: `payment failed: ${NONCE_REPLAY_REASON} (${NONCE_REPLAY_DETAIL})` };
     }
     if (!v.isValid) return pr(v.invalidReason ?? "invalid");
     if (this.preFailsLeft > 0) { this.preFailsLeft--; throw new MockTimeoutError("timeout: settle not attempted"); }
     const resourceBody = this.body(); // authorization flow: verify → resource → settle
-    const s = this.facilitator.settle(payload, this.current, this.intentId);
+    const s = this.facilitator.settle(payload, req, this.intentId);
     if (!s.success) return { status: 402, headers: { "PAYMENT-RESPONSE": b64json(s) }, body: "payment failed" };
     const ok: HttpResponse = { status: 200, headers: { "PAYMENT-RESPONSE": b64json(s) }, body: resourceBody };
     this.settledBySig.set(payload.payload.signature, ok);

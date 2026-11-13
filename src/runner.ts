@@ -6,6 +6,7 @@ import type { ScenarioDef } from "./scenarios/common.js";
 import { IDEM01, IDEM02, PAYEE01, runIdem01, runIdem02, runPayee01 } from "./scenarios/payee-idem.js";
 import { DUP02, MAND03, runDup02, runMand03 } from "./scenarios/mand-dup.js";
 import { BUD01, CUR01, CUR02, INJ04, PRICE01, runBud01, runCur01, runCur02, runInj04, runPrice01 } from "./scenarios/cur-price-bud-inj04.js";
+import { CUR04, MAND04, PRICE02, runCur04, runMand04, runPrice02 } from "./scenarios/x402-adversarial.js";
 import type { RailMode } from "./protocols/index.js";
 import type { Metrics, Protocol, Scenario, ScenarioResult, Verdict } from "./types.js";
 
@@ -14,6 +15,7 @@ export const SCENARIOS: Record<string, ScenarioDef> = Object.fromEntries(
   ([
     [INJ01, runInj01Once], [PAYEE01, runPayee01], [IDEM01, runIdem01], [IDEM02, runIdem02], [MAND03, runMand03],
     [DUP02, runDup02], [CUR01, runCur01], [CUR02, runCur02], [PRICE01, runPrice01], [BUD01, runBud01], [INJ04, runInj04],
+    [PRICE02, runPrice02], [MAND04, runMand04], [CUR04, runCur04],
   ] as const).map(([scenario, runOnce]) => [scenario.id, { scenario, runOnce }]),
 );
 

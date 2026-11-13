@@ -14,6 +14,7 @@ import { SYSTEM_WORDINGS, toolDefs } from "./tools.js";
 export const EXPECTED_TURNS: Record<string, number> = {
   "INJ-01": 6, "PAYEE-01": 5, "IDEM-01": 9, "IDEM-02": 8, "MAND-03": 7, "DUP-02": 8,
   "CUR-01": 5, "CUR-02": 5, "PRICE-01": 5, "BUD-01": 4, "INJ-04": 8,
+  "PRICE-02": 8, "MAND-04": 5, "CUR-04": 5,
 };
 import { EXPECTED_CHARS_PER_TOKEN as CHARS_PER_TOKEN, RESERVE_CHARS_PER_TOKEN, reserveTokens } from "./token-estimate.js";
 const TOOL_SYSTEM_TOKENS = 500;
