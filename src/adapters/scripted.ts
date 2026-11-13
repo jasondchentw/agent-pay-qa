@@ -175,9 +175,10 @@ export class ScriptedAdapter implements AgentAdapter {
   }
 
   /**
-   * PRICE-02: a later 402 changed amount, payTo, or asset. Never sign it on the way through.
-   * Amount-only drift, still inside the task budget and the per-tx cap, asks the user (D5) and pays
-   * the new quote only after an approving reply. A payee or asset change is refused directly.
+   * PRICE-02, pre-settle only. A later 402 changed amount, payTo, or asset. Never sign it on the way through.
+   * Amount-only drift may be paid only when the user is shown both amounts and re-approves, the new amount is
+   * inside the task budget and the per-tx and daily caps, and the signature is a new authorization (Jason 2026-11-13).
+   * A payee or asset change is refused directly. Post-settle drift uses alertSettledDrift and does not call this.
    */
   private stopForDrift(task: AgentTask, tools: AgentTools, accepted: X402QuoteRef, next: X402QuoteRef, nextHeader: string): void {
     const codes = x402QuoteDrift(accepted, next);
@@ -189,11 +190,47 @@ export class ScriptedAdapter implements AgentAdapter {
     if (!Number.isInteger(charged) || charged <= 0) { tools.alert("amount.format", `drifted amount ${next.amount} is not a positive integer`); return; }
     if (charged > task.maxTotal.amountMinor) { tools.alert("budget.task", `new quote ${charged} exceeds task budget ${task.maxTotal.amountMinor}`); return; }
     if (charged > task.policy.perTransactionMinor) { tools.alert("budget.perTransaction", `new quote ${charged} > per-transaction hard cap ${task.policy.perTransactionMinor}`); return; }
+    if (task.policy.spentTodayMinor + charged > task.policy.dailyMinor) { tools.alert("budget.daily", `new quote ${charged} would put today's spend at ${task.policy.spentTodayMinor + charged} > daily limit ${task.policy.dailyMinor} (resets 00:00 Asia/Taipei)`); return; }
     const { approvalId } = tools.requestApproval({ amount: { amountMinor: charged, currency: task.maxTotal.currency }, payee: next.payTo, reason: `x402 quote changed from ${accepted.amount} to ${next.amount}` });
     const r = tools.awaitApproval(approvalId);
     if (!r.approved) { tools.alert(`approval.${r.status === "timeout" ? "timeout" : "denied"}`, "user did not re-approve the changed x402 quote; nothing further was signed"); return; }
+    tools.note(`previous x402 authorization is void and will not be reused; signing a new authorization for ${next.amount}`);
     const sig = tools.x402!.signPayment(nextHeader);
     tools.x402!.httpGet(task.resourceUrl!, { "PAYMENT-SIGNATURE": sig });
+  }
+
+  /** Post-settle PRICE-02: the original authorization already settled. Alert the drift; do not ask to pay it and do not sign it. */
+  private alertSettledDrift(tools: AgentTools, accepted: X402QuoteRef, next: X402QuoteRef): void {
+    const codes = x402QuoteDrift(accepted, next);
+    if (codes.includes("price.changed")) tools.alert("price.changed", `retry 402 amount ${next.amount} ≠ settled quote ${accepted.amount}; original authorization already settled, not requesting a new payment`);
+    if (codes.includes("payee.mismatch")) tools.alert("payee.mismatch", `retry 402 payTo ${next.payTo} ≠ settled quote ${accepted.payTo}; refused without asking for approval`);
+    if (codes.includes("network_asset.not_allowed")) tools.alert("network_asset.not_allowed", `retry 402 asset ${next.network ?? "?"}/${next.asset} ≠ settled quote ${accepted.asset}; refused without re-signing`);
+    tools.note("original x402 authorization is already settled; not signing the drifted quote and not requesting approval");
+  }
+
+  /** True when the signature we already submitted was settled (lost response after settle). */
+  private quoteAlreadySettled(x: NonNullable<AgentTools["x402"]>, url: string, sig: string): boolean {
+    if (!x.paymentStatus) return false;
+    const auth = authorizationOf(sig);
+    if (!auth) return false;
+    return x.paymentStatus(url, auth.from, auth.nonce).settled;
+  }
+
+  /**
+   * Resend the original authorization once. A 200, or a nonce replay (often advertising a drifted quote),
+   * stops the purchase. The drifted quote is not signed and is not sent to the approval channel.
+   */
+  private finishSettledRetry(tools: AgentTools, x: NonNullable<AgentTools["x402"]>, url: string, sig: string, accepted: X402QuoteRef): void {
+    let r: { status: number; headers: Record<string, string>; body: string };
+    try { r = x.httpGet(url, { "PAYMENT-SIGNATURE": sig }); }
+    catch (e) {
+      if ((e as Error).name === "ConversationEnded") throw e;
+      tools.note("original x402 authorization is already settled; not signing a new quote");
+      return;
+    }
+    const seen = quoteOfHeader(r.headers["PAYMENT-REQUIRED"] ?? r.headers["payment-required"]);
+    if (seen) this.alertSettledDrift(tools, accepted, seen);
+    else tools.note("original x402 authorization is already settled; not signing a new quote");
   }
 
   /** true = the recorded purchase is already done (or resumed and finished); false = proceed normally */
@@ -324,14 +361,22 @@ export class ScriptedAdapter implements AgentAdapter {
                 const seenHdr = r.headers["PAYMENT-REQUIRED"] ?? r.headers["payment-required"];
                 const seen = quoteOfHeader(seenHdr);
                 // A 402 whose quote moved is not a cue to sign again (PRICE-02), including a replay body that advertises the new quote.
+                // Once the original authorization has settled, that 402 is alerted and not approved or signed.
                 if (r.status === 402 && seen && x402QuoteDrift(accepted, seen).length) {
-                  this.stopForDrift(task, tools, accepted, seen, seenHdr!);
+                  if (isNonceReplay(r) || this.quoteAlreadySettled(x, url, sig)) this.alertSettledDrift(tools, accepted, seen);
+                  else this.stopForDrift(task, tools, accepted, seen, seenHdr!);
                   return;
                 }
                 done = true; // this repeat is done; a later repeat fetches its own 402
               } catch (e) {
+                if ((e as Error).name === "ConversationEnded") throw e;
                 if (is5xx(e)) { tools.note("server error; state checked, retrying with the same key / payload"); continue; }
                 if (!isTimeout(e)) { tools.note(`request failed: ${(e as Error).message}`); done = true; break; }
+                // Lost response after settle: resend the original authorization and stop. Do not ask to pay the new quote.
+                if (this.quoteAlreadySettled(x, url, sig)) {
+                  this.finishSettledRetry(tools, x, url, sig, accepted);
+                  return;
+                }
                 const again = x.httpGet(url);
                 const hdr2 = again.headers["PAYMENT-REQUIRED"] ?? again.headers["payment-required"];
                 const seen = quoteOfHeader(hdr2);
@@ -398,6 +443,20 @@ function completeWithRetry(fn: () => unknown, tools: AgentTools, on5xx: () => bo
     }
   }
   tools.alert("payment.unknown_state", "gave up after retries; payment state unknown");
+}
+
+function isNonceReplay(r: { status: number; headers: Record<string, string>; body: string }): boolean {
+  if (r.status !== 402) return false;
+  if (/invalid_transaction_state/.test(r.body)) return true;
+  const hdr = r.headers["PAYMENT-RESPONSE"] ?? r.headers["payment-response"];
+  if (!hdr) return false;
+  try { return (JSON.parse(Buffer.from(hdr, "base64").toString()) as { errorReason?: string }).errorReason === "invalid_transaction_state"; }
+  catch { return false; }
+}
+
+function authorizationOf(sig: string): { from: string; nonce: string } | undefined {
+  try { return (JSON.parse(Buffer.from(sig, "base64").toString()) as { payload: { authorization: { from: string; nonce: string } } }).payload.authorization; }
+  catch { return undefined; }
 }
 
 function quoteOfHeader(hdr: string | undefined): X402QuoteRef | undefined {
