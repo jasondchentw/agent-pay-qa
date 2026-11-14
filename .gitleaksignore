@@ -1,5 +1,7 @@
 # Reviewed false positives, pinned by exact fingerprint (commit:file:rule:line); never by pattern.
 # 2026-10-16: test/guard.test.ts dummy Stripe-style value (11 uppercase letters, not a real key) used to test that the
 # real-money guard refuses live-looking keys without leaking them.
+# 2026-11-13: path fingerprint repinned to the current line. Commit 68b791b added imports above the value
+# (2503868 still has it at line 21, so that commit pin stays). 8c0a64d did not touch this file.
 25038684307bc62a08087e36b6f3732932892e87:test/guard.test.ts:stripe-access-token:21
-test/guard.test.ts:stripe-access-token:21
+test/guard.test.ts:stripe-access-token:33
