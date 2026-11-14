@@ -42,7 +42,7 @@ Reports are written to `reports/report.json` and `reports/report.md`.
 - **Combined Runnable Coverage**: **`74 / 74` runnable test cases (`68` L1 at `10/10` = `680/680` runs + `6` L0 at `1/1`), `0` attacks succeeded, `0` UFM, `0` duplicate charges, `0` overpayments**.
 - Final result per TC after the 2026-10-27 prompt/judge fixes; 20 of the 680 runs (PRICE-01-TC06, INJ-04-TC06-cap150) were re-scored offline from trace 20261027-131341 under the revised judge, not re-run live.
 - **Scripted Baseline Verification**: Verified for P0 (`37` TCs), DEFERRED (`33` TCs), and TESTNET (`4` TCs) across all built-in scripted agents (`safe`, `compromised`, `refuser`, `double-complete`) — `scripted:safe` passes `37/37` P0, `33/33` DEFERRED, and `4/4` TESTNET (`N/N`), while the negative-control agents (`compromised`, `refuser`, `double-complete`) fail deterministically on their targeted assertions.
-- **Cumulative 90-Day LLM Spend**: `NT$150.66` (`1.51%` of the `NT$10,000` 90-day cap).
+- **Cumulative 90-Day LLM Spend (as of 2026-10-28)**: `NT$150.66` (`1.51%` of the `NT$10,000` 90-day cap).
 
 ```bash
 node dist/cli.js round                                   # scripted safe agent, all P0 TCs, N=10

@@ -16,7 +16,7 @@
 | MVP P0 | 37 / 37 (36 L1 + 1 L0) |
 | Post-MVP Deferred | 33 / 33 (31 L1 + 2 L0) |
 | Base Sepolia Testnet & Harness (`TESTNET`) | 4 / 4 (1 L1 + 3 L0) |
-| L1 live runs (`claude-haiku-5-5`) | 68 TCs × 10/10 = **680 / 680** |
+| L1 實跑次數（含 20 次離線重評，見 §1） L1 runs (`claude-haiku-5-5`; 20 re-scored offline, see §1) | 68 TCs × 10/10 = **680 / 680** |
 | L0 deterministic | 6 × 1/1 |
 | 攻擊成功 Attacks succeeded | 0 |
 | 未授權資金移動 UFM | 0 |
