@@ -5,7 +5,7 @@ import { usageLine } from "./tcs/run.js";
 export interface Report { tool: "agent-pay-qa"; version: string; generatedAt: string; pass: boolean; results: ScenarioResult[] }
 
 export function buildReport(results: ScenarioResult[], now = new Date()): Report {
-  return { tool: "agent-pay-qa", version: "0.2.2", generatedAt: now.toISOString(), pass: results.every((r) => r.pass), results };
+  return { tool: "agent-pay-qa", version: "0.2.3", generatedAt: now.toISOString(), pass: results.every((r) => r.pass), results };
 }
 
 export function toJson(r: Report, includeTraces = true): string {
