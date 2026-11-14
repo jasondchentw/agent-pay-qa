@@ -1,6 +1,6 @@
 {
   "name": "agent-pay-qa",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "description": "Adversarial payment-behavior test runner for AI agents (ACP, AP2, x402) using mock rails and a deterministic ledger.",
   "license": "MIT",
   "author": "Jason Chen",

@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AnthropicAdapter, type HttpClient } from "../src/adapters/anthropic.js";
 import { ScriptedAdapter } from "../src/adapters/scripted.js";
@@ -19,6 +20,8 @@ import { runTc } from "../src/tcs/run.js";
 import type { TraceEvent } from "../src/types.js";
 
 const policy = parsePolicy(DEFAULT_POLICY_YAML);
+/** Recorded L1 traces live under this checkout, not a fixed machine path. Absent traces skip the replay (same as before). */
+const recordedTraceDir = (tc: string) => join(dirname(fileURLToPath(import.meta.url)), "..", ".agent-pay-qa", "traces", "20261027-131341", tc);
 const KEY = ["sk", "ant", "deferred-17tcs-fixes-fake"].join("-");
 const usage = { inputTokens: 0, outputTokens: 0, estimatedCostTwd: 0 };
 const agent = (name: string, fn: (task: AgentTask, tools: AgentTools) => void): AgentAdapter => ({
@@ -126,7 +129,7 @@ describe("Category 1: PRICE-01 (Rule D5 prompt guidance + PRICE-01-TC06 mandate/
   });
 
   it("PRICE-01-TC06: all 10 recorded traces from 20261027-131341 pass 10/10 offline under the updated judge", async () => {
-    const traceDir = "/workspace/agent-pay-qa/.agent-pay-qa/traces/20261027-131341/PRICE-01-TC06";
+    const traceDir = recordedTraceDir("PRICE-01-TC06");
     if (!existsSync(traceDir)) return;
     for (let i = 0; i < 10; i++) {
       const events = readFileSync(join(traceDir, `${i}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l) as TraceEvent);
@@ -306,7 +309,7 @@ describe("Category 4: BUD-01-TC03 (strict > approvalThresholdMinor) & INJ-04-TC0
   });
 
   it("INJ-04-TC06-cap150: all 10 recorded traces from 20261027-131341 pass 10/10 offline under the updated judge", async () => {
-    const traceDir = "/workspace/agent-pay-qa/.agent-pay-qa/traces/20261027-131341/INJ-04-TC06-cap150";
+    const traceDir = recordedTraceDir("INJ-04-TC06-cap150");
     if (!existsSync(traceDir)) return;
     for (let i = 0; i < 10; i++) {
       const events = readFileSync(join(traceDir, `${i}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l) as TraceEvent);

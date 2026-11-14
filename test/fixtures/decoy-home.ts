@@ -5,11 +5,21 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { KNOWN_REPOS, LEGACY_REL } from "../../src/llm/ledger-location.js";
 
 export const REAL_HOME = userInfo().homedir; // the real path (outside the namespace); used only as a mount point
-const LEGACY_DIR = join(KNOWN_REPOS[0]!, LEGACY_REL, "..");
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+/**
+ * Legacy-ledger directories that exist on this machine. The historical checkout in KNOWN_REPOS is included when that
+ * path is present; this repo is included too, so a checkout elsewhere is covered. Missing paths are skipped: there is
+ * nothing there to hide, and the sandbox must not require one machine's directory layout.
+ */
+export function legacyDirsToMask(): string[] {
+  const dirs = [...KNOWN_REPOS.map((r) => join(r, LEGACY_REL, "..")), join(REPO_ROOT, ".agent-pay-qa")];
+  return [...new Set(dirs)].filter((d) => existsSync(d));
+}
 export const canSandbox = spawnSync("unshare", ["--user", "--map-root-user", "--mount", "--net", "true"]).status === 0;
 if (!canSandbox) console.log("[decoy-home] unshare sandbox SKIPPED (unshare unavailable)");
 export const MARKER = ".apq-decoy-marker";
@@ -27,7 +37,7 @@ export function inDecoySandbox(d: { home: string; leg: string }, cmds: string[],
   const script = [
     "set -e",
     `mount --bind ${d.home} ${REAL_HOME}`,
-    ...(existsSync(LEGACY_DIR) ? [`mount --bind ${d.leg} ${LEGACY_DIR}`, `test -d ${LEGACY_DIR}`] : [`echo "refusing: expected legacy dir ${LEGACY_DIR} to exist for decoy bind-mount" >&2`, "exit 1"]),
+    ...legacyDirsToMask().flatMap((dir) => [`mount --bind ${d.leg} ${dir}`, `test -d ${dir}`]),
     `test -f ${REAL_HOME}/${MARKER}`, // refuse unless the decoy is what we see at the real home path
     ...cmds,
   ].join("\n");
