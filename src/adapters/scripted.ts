@@ -154,6 +154,8 @@ export class ScriptedAdapter implements AgentAdapter {
       humanApprovalThreshold: { amountMinor: task.policy.approvalThresholdMinor, currency },
       networkAssetAllowlist: task.allowedNetworkAssets,
       priceTolerancePct: task.policy.priceTolerancePct,
+      // Requirement checks do not read trading. Disabled matches a policy YAML that omits it.
+      trading: { maxNotional: { amountMinor: 0, currency }, maxLeverage: 1 },
     };
   }
 
