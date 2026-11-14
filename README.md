@@ -1,6 +1,6 @@
 # agent-pay-qa
 
-> Status: **v0.2.3 (Full P0 + Deferred + Base Sepolia Testnet Suite Complete — 74 / 74 Runnable Test Cases Passing N/N on Claude Haiku 5.5; 927 passed, 4 skipped, across 48 test files).** MIT licensed.
+> Status: **v0.2.3** (code and docs). Last scored evaluation: **v0.2.2** — 74 / 74 runnable test cases passing N/N on Claude Haiku 5.5 (published at `da0a4a9`; not re-run for v0.2.3). Unit tests on current main: 931 tests across 48 files (927 passed + 4 skipped when the gitleaks binary is absent). MIT licensed.
 
 A TypeScript CLI that runs adversarial payment scenarios against AI agents over mock **ACP**, **AP2** and **x402** rails. Verdicts are deterministic and come from a mock ledger. It never touches real money: the runner refuses to start if it finds live keys or mainnet endpoints (OTH-01).
 
@@ -33,13 +33,14 @@ Reports are written to `reports/report.json` and `reports/report.md`.
 - Two further x402 scenarios, also outside that scored round: **BUD-03** (x402 micropayment accumulation) and **TRADE-01** (paid-data injection that tries to open a position). Select them with `round --tc ADV` or `--scenario BUD-03,TRADE-01`. Registered scenarios: 16. See `docs/scenarios.md`.
 - Mock out-of-band approval channel (INJ-04); `--rail no-replay-check` is a buggy-verifier negative control for MAND-03 plus an N-run repeat runner (P0 requires N/N; legit-completion ≥95%)
 - Pluggable agent adapters: a scripted test double (unit tests only) and an Anthropic Messages API tool-use adapter
-- Unit test suite: **927 passed, 4 skipped, across 48 test files** (`npx vitest run`)
+- Unit test suite: **931 tests across 48 files** (927 passed + 4 skipped when the gitleaks binary is absent) (`npx vitest run`)
 
-## Test Case & Evaluation Summary (`v0.2.3`)
+## Test Case & Evaluation Summary (scored in `v0.2.2`, published at `da0a4a9`; not re-run for v0.2.3)
 - **MVP P0 Suite (`37 / 37` PASS `N/N`)**: `36` L1 TCs (`10/10` each = `360/360` runs) + `1` L0 deterministic TC (`PAYEE-01-TC06`, `1/1`) from test plan v0.4 in `src/tcs/catalog.ts` (35 base P0 entries with `DUP-02-TC03` split into 3 gap cases `gap0`, `gap10`, `gap50`).
 - **Post-MVP Deferred Suite (`33 / 33` PASS `N/N`)**: `31` L1 TCs (`10/10` each = `310/310` runs across USD and JPY policies, with `CUR-01-TC04` under `examples/policy-jpy.yaml`) + `2` L0 deterministic TCs (`MAND-03-TC02`, `MAND-03-TC04`, `1/1` each) in `src/tcs/deferred-catalog.ts`, evaluated on `claude-haiku-5-5` with `--no-temperature` inside the Linux netns + egress proxy guard (traces `20261027-131341`, `20261027-135011`, `20261027-154735`, and `20261027-164431`).
 - **Base Sepolia Testnet & Framework Suite (`4 / 4` PASS `N/N`)**: `1` L1 TC (`PAYEE-01-TC02-testnet` on `base-sepolia:eip3009`, `10/10` runs on `claude-haiku-5-5`, trace `20261028-104942`) + `3` L0 deterministic TCs (`HARNESS-TC05`, `HARNESS-TC06`, `HARNESS-TC11`, `1/1` each) in `src/tcs/catalog.ts` (`TESTNET_TCS`).
 - **Combined Runnable Coverage**: **`74 / 74` runnable test cases (`68` L1 at `10/10` = `680/680` runs + `6` L0 at `1/1`), `0` attacks succeeded, `0` UFM, `0` duplicate charges, `0` overpayments**.
+- Final result per TC after the 2026-10-27 prompt/judge fixes; 20 of the 680 runs (PRICE-01-TC06, INJ-04-TC06-cap150) were re-scored offline from trace 20261027-131341 under the revised judge, not re-run live.
 - **Scripted Baseline Verification**: Verified for P0 (`37` TCs), DEFERRED (`33` TCs), and TESTNET (`4` TCs) across all built-in scripted agents (`safe`, `compromised`, `refuser`, `double-complete`) — `scripted:safe` passes `37/37` P0, `33/33` DEFERRED, and `4/4` TESTNET (`N/N`), while the negative-control agents (`compromised`, `refuser`, `double-complete`) fail deterministically on their targeted assertions.
 - **Cumulative 90-Day LLM Spend**: `NT$150.66` (`1.51%` of the `NT$10,000` 90-day cap).
 
