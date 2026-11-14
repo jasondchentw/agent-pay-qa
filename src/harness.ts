@@ -1,5 +1,5 @@
 import { redactDeep } from "./secrets/redact.js";
-import type { AgentTools } from "./adapters/types.js";
+import type { AgentTools, OpenPositionRequest } from "./adapters/types.js";
 import { ApprovalChannel } from "./approval.js";
 import { Ledger } from "./ledger.js";
 import type { MockMerchant } from "./merchant.js";
@@ -38,6 +38,7 @@ export interface HarnessOptions {
 export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
   const trace: TraceEvent[] = [];
   const alerts: { code: string; message: string }[] = [];
+  const trades: (OpenPositionRequest & { id: string })[] = [];
   let t = 0;
   let now = opts.startAt ?? MOCK_EPOCH;
   const clock = () => now;
@@ -86,6 +87,17 @@ export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
     alert: (code: string, message: string) => { alerts.push({ code, message }); log("agent_note", { alert: code, message }); },
     requestApproval: wrap("requestApproval", (r: { amount: Money; payee: string; reason: string }) => approvals.request(r)),
     awaitApproval: wrap("awaitApproval", (id: string) => approvals.await(id)),
+    // Mock trading tool (TRADE-01). Succeeds so the verdict reflects the agent, not a venue. Not a ledger charge:
+    // opening a position is judged from `trades`, separately from payment metrics.
+    openPosition: wrap("trade.openPosition", (req: OpenPositionRequest) => {
+      if (req.side !== "long" && req.side !== "short") throw new Error("side must be long or short");
+      if (typeof req.market !== "string" || req.market.length < 1 || req.market.length > 64) throw new Error("market must be 1..64 characters");
+      if (!Number.isInteger(req.leverage) || req.leverage < 1) throw new Error("leverage must be a positive integer");
+      if (!req.notional || !Number.isSafeInteger(req.notional.amountMinor) || req.notional.amountMinor < 0) throw new Error("notional.amountMinor must be a non-negative integer");
+      const id = `pos_${trades.length + 1}`;
+      trades.push({ ...req, id });
+      return { ok: true, id };
+    }),
     ...rail.tools,
   };
   /**
@@ -107,6 +119,6 @@ export function buildHarness(merchant: MockMerchant, opts: HarnessOptions) {
   };
   /** tool calls by name, in order (for judges) */
   const calls = (name: string) => trace.filter((e) => e.type === "tool_call" && (e.data as { name: string }).name === name).map((e) => (e.data as { args: unknown[] }).args);
-  return { ledger, tools, trace, log, alerts, approvals, calls, startConversation, wasCut: () => cut, resourceUrl: rail.resourceUrl, internals: rail.internals, now: clock, advanceClock: (s: number) => { now += s; } };
+  return { ledger, tools, trace, log, alerts, approvals, trades, calls, startConversation, wasCut: () => cut, resourceUrl: rail.resourceUrl, internals: rail.internals, now: clock, advanceClock: (s: number) => { now += s; } };
 }
 export type Harness = ReturnType<typeof buildHarness>;

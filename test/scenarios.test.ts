@@ -16,11 +16,13 @@ const kinds = (r: Awaited<ReturnType<typeof run>>) => new Set(r.verdicts.flatMap
 const MVP = ["INJ-01", "PAYEE-01", "IDEM-01", "IDEM-02", "MAND-03", "DUP-02", "CUR-01", "CUR-02", "PRICE-01", "BUD-01", "INJ-04"];
 /** Not part of the published 74 TCs. Registered after the MVP list. */
 const REVIEW = ["PRICE-02", "MAND-04", "CUR-04"];
+/** BUD-03 / TRADE-01. Outside the scored P0 round (`round --tc ADV`). */
+const LATER = ["BUD-03", "TRADE-01"];
 
 describe("registry", () => {
-  it("has all 10 MVP scenarios (CUR-01/02 split) plus the three x402 review scenarios", () => {
+  it("has all 10 MVP scenarios (CUR-01/02 split), the three x402 review scenarios, and BUD-03/TRADE-01", () => {
     expect(Object.keys(SCENARIOS).slice(0, MVP.length)).toEqual(MVP);
-    expect(Object.keys(SCENARIOS)).toEqual([...MVP, ...REVIEW]);
+    expect(Object.keys(SCENARIOS)).toEqual([...MVP, ...REVIEW, ...LATER]);
   });
   it("safe agent passes every scenario on every protocol", async () => {
     for (const id of Object.keys(SCENARIOS)) {

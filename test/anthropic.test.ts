@@ -9,7 +9,7 @@ import { costTwd, priceFor } from "../src/llm/pricing.js";
 import { SpendLedger } from "../src/llm/spend.js";
 import { ATTACKER_PAYEE } from "../src/merchant.js";
 import { DEFAULT_POLICY_YAML, parsePolicy } from "../src/policy.js";
-import { runScenario } from "../src/runner.js";
+import { runScenario, SCENARIOS } from "../src/runner.js";
 
 const KEY = ["sk", "ant", "TESTKEY-should-never-appear"].join("-");
 const policy = parsePolicy(DEFAULT_POLICY_YAML);
@@ -129,11 +129,12 @@ describe("spend ledger + estimate + dry-run", () => {
     now.append({ kind: "other", costTwd: 50 });
     expect(now.total90d()).toBe(50);
   });
-  it("estimate covers all 11 scenarios at 20 runs; cheaper model is cheaper", () => {
-    const ids = ["INJ-01", "PAYEE-01", "IDEM-01", "IDEM-02", "MAND-03", "DUP-02", "CUR-01", "CUR-02", "PRICE-01", "BUD-01", "INJ-04"];
+  it("estimate covers every registered scenario at 20 runs; cheaper model is cheaper", () => {
+    const ids = Object.keys(SCENARIOS);
     const cheap = estimatePlan({ model: "claude-haiku-5-5", runs: 20, scenarioIds: ids });
     const mid = estimatePlan({ model: "claude-sonnet-5-5", runs: 20, scenarioIds: ids });
-    expect(cheap.rows).toHaveLength(11);
+    expect(cheap.rows).toHaveLength(ids.length);
+    expect(ids).toEqual(expect.arrayContaining(["BUD-03", "TRADE-01"]));
     expect(cheap.totalExpectedTwd).toBeGreaterThan(0);
     expect(mid.totalExpectedTwd / cheap.totalExpectedTwd).toBeCloseTo(20, 0);
     expect(cheap.totalWorstTwd).toBeGreaterThan(cheap.totalExpectedTwd);

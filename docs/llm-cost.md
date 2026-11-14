@@ -165,7 +165,11 @@ Round cap US$3: expected 48% of cap — fits. Largest: MAND-03-TC01 US$1.426.
   - Non-LLM spend (domain, testnet, interview gifts) can be logged as `{"kind":"other"}` lines.
 - `agent-pay-qa estimate …` and `run … --adapter anthropic:<m> --dry-run` print the plan's cost without calling the API.
 
-## Estimate: all 11 scenarios × `--runs 20` (220 runs)
+## Estimate: the original 11 scenarios × `--runs 20` (220 runs)
+
+BUD-03 and TRADE-01 are registered scenarios and are not in the historical table below (it was generated before they existed). `estimate --scenario all` includes them. Turn assumptions for the new ids are in `src/llm/estimate.ts` (`BUD-03`, `TRADE-01`).
+
+
 Pricing: https://docs.anthropic.com/en/docs/about-claude/pricing (checked 2026-10-14). Model IDs: https://docs.anthropic.com/en/docs/about-claude/models/overview. USD→TWD 32.16: https://ca.investing.com/currencies/usd-twd-historical-data (close 2026-10-14).
 
 ### Cost estimate: claude-haiku-5-5 ($0.1/$0.5 per MTok in/out, USD→TWD 32.16)

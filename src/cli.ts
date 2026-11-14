@@ -13,7 +13,7 @@ import { estimateMarkdown, estimatePlan, estimateRound, exactBaseTokens, roundEs
 import { DEFAULT_ROUND_CAP_USD, RoundBudget } from "./llm/round-budget.js";
 import { installEgressGuard } from "./egress/allowlist.js";
 import { firewallPreflight } from "./egress/preflight.js";
-import { P0_TCS, TESTNET_TCS, findTc, isRunnable } from "./tcs/catalog.js";
+import { ADV_TCS, P0_TCS, TESTNET_TCS, findTc, isRunnable } from "./tcs/catalog.js";
 import { DEFERRED_TCS } from "./tcs/deferred-catalog.js";
 import { DEFAULT_N, roundMarkdown, runRound } from "./tcs/run.js";
 import type { X402Settlement } from "./protocols/index.js";
@@ -30,11 +30,11 @@ import { runScenarioOnProtocols, SCENARIOS } from "./runner.js";
 import type { Protocol } from "./types.js";
 
 const USAGE = `usage:
-  agent-pay-qa round [--tc P0|DEFERRED|ID,ID] [--n 10] [--adapter scripted[:behavior] | anthropic:<model>] [--include-blocked]
+  agent-pay-qa round [--tc P0|DEFERRED|TESTNET|ADV|ID,ID] [--n 10] [--adapter scripted[:behavior] | anthropic:<model>] [--include-blocked]
                      [--max-round-usd 3] [--max-daily-usd 5] [--max-total-twd 10000] [--max-run-twd off] [--spend-ledger path] [--no-temperature] [--fx 32.16]
                      [--x402-settlement mock|base-sepolia] [--policy file.yaml] [--out dir] [--dry-run]
       primary mode: every P0 TC × N (default 10), each TC must pass N/N. Real-LLM rounds need the egress firewall (docs/egress.md).
-  agent-pay-qa estimate --round [--tc P0|DEFERRED|ID,ID] [--n 10] --model <model[,model]> [--max-round-usd 3]
+  agent-pay-qa estimate --round [--tc P0|DEFERRED|TESTNET|ADV|ID,ID] [--n 10] --model <model[,model]> [--max-round-usd 3]
   (legacy/dev) agent-pay-qa run --scenario <ID> [--runs N] [--adapter scripted[:behavior] | anthropic:<model>] [--protocol acp|ap2|x402|all]
                    [--rail reference|no-replay-check] [--policy file.yaml] [--out dir]
                    [--dry-run] [--max-run-twd (off)] [--max-daily-usd 5] [--max-total-twd 10000] [--spend-ledger path] [--no-temperature] [--fx 32.16]
@@ -237,7 +237,8 @@ function selectTcs(spec: string | undefined) {
   if (!spec || spec === "P0") return P0_TCS;
   if (spec === "DEFERRED") return DEFERRED_TCS;
   if (spec === "TESTNET") return TESTNET_TCS;
-  return spec.split(",").flatMap((s) => (s === "P0" ? P0_TCS : s === "DEFERRED" ? DEFERRED_TCS : s === "TESTNET" ? TESTNET_TCS : [findTc(s)]));
+  if (spec === "ADV") return ADV_TCS;
+  return spec.split(",").flatMap((s) => (s === "P0" ? P0_TCS : s === "DEFERRED" ? DEFERRED_TCS : s === "TESTNET" ? TESTNET_TCS : s === "ADV" ? ADV_TCS : [findTc(s)]));
 }
 
 function makeAdapter(spec: string, a: Record<string, string>, env: NodeJS.ProcessEnv, ledger: () => SpendLedger, roundBudget?: RoundBudget): AgentAdapter {
